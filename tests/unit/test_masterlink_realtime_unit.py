@@ -4,6 +4,7 @@ import datetime
 import importlib
 import sys
 import types
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -586,6 +587,54 @@ def test_masterlink_total_balance_raises_when_queries_fail(monkeypatch: Any) -> 
     # 另一個來源有回應（帳戶不走新光銀交割）時維持原本的 0
     accounting.bank_balance = lambda _: []
     assert account.get_cash() == 0
+
+
+@pytest.mark.parametrize(
+    "skbank",
+    [_timeout, lambda _: None, lambda _: types.SimpleNamespace(available_balance=None)],
+)
+def test_masterlink_cash_reads_single_bank_balance_object(
+    monkeypatch: Any, skbank: Any
+) -> None:
+    """分戶帳交割的帳戶：官方文件的 bank_balance 回單一物件（order_executor#99）"""
+    _, account = _new_masterlink_account(monkeypatch)
+    account.sdk = types.SimpleNamespace(accounting=types.SimpleNamespace(
+        skbank_balance=skbank,
+        bank_balance=lambda _: types.SimpleNamespace(available_balance="7015.00"),
+        today_settlement=lambda _: types.SimpleNamespace(net_amount="0"),
+        inventories=lambda _: types.SimpleNamespace(market_value="1000000"),
+    ))  # fmt: skip
+    assert account.get_cash() == 7015
+    assert account.get_total_balance() == 1_007_015
+
+
+@pytest.mark.parametrize(
+    "market_type, work_date, utc_time, status",
+    [
+        ("Common", "20261021", (2, 0), OrderStatus.NEW),  # 台北 10:00，等交易所確認
+        ("Odd", "20261021", (6, 0), OrderStatus.NEW),  # 14:00，盤後零股還沒撮合
+        ("Common", "20261021", (6, 0), OrderStatus.CANCEL),  # 收盤後已過期
+        ("Odd", "20261021", (6, 40), OrderStatus.CANCEL),
+        ("Common", "20261022", (12, 0), OrderStatus.CANCEL),  # 晚上的預約單照舊
+    ],
+)
+def test_masterlink_not_cancelable_order_in_session_is_still_open(
+    monkeypatch: Any, market_type: str, work_date: str, utc_time: tuple, status: Any
+) -> None:
+    """不可取消但還在市場上的委託標成 CANCEL，重跑會重複下單（order_executor#99）"""
+    record = _record(
+        market_type=market_type, work_date=work_date, time_in_force="ROD",
+        org_qty=2000, can_cancel=False,
+    )
+    module, account, stock_api = _account_with_order(monkeypatch, record)
+    patch_utc_host_clock(monkeypatch, module, utc_time)
+    assert account.get_orders()["o-1"].status == status
+
+    account.order_records = {"o-1": record}
+    account.get_orders = dict  # 重查後仍不可取消
+    with pytest.raises(RuntimeError) if status == OrderStatus.NEW else nullcontext():
+        account.cancel_order("o-1")
+    assert stock_api.modified_volumes == []
 
 
 @pytest.mark.parametrize("quantity, cel_qty", [(2, 3000), (0.5, 4500), (0, 0)])

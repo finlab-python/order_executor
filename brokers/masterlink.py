@@ -65,6 +65,16 @@ from ..core.realtime_normalizers import (
 from ..core.realtime_provider import RealtimeProvider
 
 
+# 各盤別的收盤時間；收盤後還不可取消的當日委託已經過期
+_SESSION_CLOSE = {
+    "COMMON": datetime.time(13, 30),
+    "INTRADAYODD": datetime.time(13, 30),
+    "ODD": datetime.time(14, 30),
+    "FIXING": datetime.time(14, 30),
+    "AFTERMARKET": datetime.time(14, 30),
+}
+
+
 class MasterlinkAccount(TWStockAccount, RealtimeProvider):
     """
     台新證券（原元富證券）賬戶類
@@ -936,6 +946,21 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
             - getattr(order_record, "cel_qty", 0)
         )
 
+    def _awaiting_exchange(self, order_record: Any) -> bool:
+        """不可取消、沒刪過也沒錯誤的當日 ROD 委託，收盤前仍在市場上（官方交易教學有一例）"""
+        close = _SESSION_CLOSE.get(
+            self._enum_name(getattr(order_record, "market_type", ""))
+        )
+        now = datetime.datetime.now(TWMarket.tzinfo())
+        return (
+            close is not None
+            and getattr(order_record, "err_code", "") == "000000"
+            and getattr(order_record, "cel_qty", 0) == 0
+            and self._enum_name(getattr(order_record, "time_in_force", "")) == "ROD"
+            and getattr(order_record, "work_date", "") == now.strftime("%Y%m%d")
+            and now.time() < close
+        )
+
     def _needs_reprice_by_replace(self, order_record: Any, odd_lot: bool) -> bool:
         """零股不能改價；盤中也不能改 PriceType（芭樂價、市價單改限價），都要刪單重下。"""
         now = datetime.datetime.now(TWMarket.tzinfo()).time()
@@ -1014,6 +1039,13 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
             # 使用 modify_volume 並將數量設為 0 來取消委託單
             self.sdk.stock.modify_volume(self.target_account, order_record, 0)
             logging.info(f"已取消委託單 {order_id}")
+        elif self._remaining_shares(order_record) > 0 and self._awaiting_exchange(
+            order_record
+        ):
+            raise RuntimeError(
+                f"cancel_order: 委託單 {order_id} 還在等交易所確認，暫時不能刪單；"
+                "為避免重複委託，請稍後再執行"
+            )
         else:
             logging.warning(f"cancel_order: 委託單 {order_id} 不可取消")
 
@@ -1134,7 +1166,7 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
 
         if org_qty == filled_qty:
             status = OrderStatus.FILLED
-        elif remaining_qty > 0 and cancelable:
+        elif remaining_qty > 0 and (cancelable or self._awaiting_exchange(order)):
             status = (
                 OrderStatus.PARTIALLY_FILLED if filled_qty > 0 else OrderStatus.NEW
             )
@@ -1481,8 +1513,11 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
             try:
                 balance = self.sdk.accounting.bank_balance(self.target_account)
                 answered = answered or balance is not None
-                if balance and isinstance(balance, list) and len(balance) > 0:
-                    available_balance = getattr(balance[0], "available_balance", 0)
+                # 官方文件回單一物件，舊版回 list
+                if isinstance(balance, list):
+                    balance = balance[0] if balance else None
+                if balance is not None:
+                    available_balance = getattr(balance, "available_balance", 0)
                     # 確保 available_balance 不為 None
                     if available_balance is not None:
                         try:
