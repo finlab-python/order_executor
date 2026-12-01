@@ -4,10 +4,13 @@ import importlib
 import sys
 import types
 
+import pandas as pd
 import pytest
 
 from finlab_online.core.enums import Action, OrderStatus
 from finlab_online.core.realtime_models import ConnectionState
+
+from ..utils.mock_helpers import patch_utc_host_clock
 
 
 class _FakeQuote:
@@ -638,3 +641,38 @@ def test_sinopac_total_balance_values_short_position_at_buyback_cost(
     assert account.get_total_balance() == pytest.approx(
         1_000_000 + 99_557.9275 + short_value
     )
+
+
+@pytest.mark.parametrize(
+    "taipei, session_date, limits",
+    [
+        # 收盤後 reference_price 還是今天：預約單用今天收盤 102 推的明天漲跌停
+        ((15, 30, 0), "2026-10-21", (112.0, 91.8)),
+        # 18:09 換成明天、或盤中：照 reference_price
+        ((18, 30, 0), "2026-10-22", (110.0, 90.0)),
+        ((10, 0, 0), "2026-10-21", (110.0, 90.0)),
+    ],
+)
+def test_sinopac_limit_orders_use_limits_of_the_session_they_enter(
+    monkeypatch: pytest.MonkeyPatch,
+    taipei: tuple[int, int, int],
+    session_date: str,
+    limits: tuple[float, float],
+) -> None:
+    sinopac_module = _import_sinopac_module_with_fake_sdk(monkeypatch)
+    hour, minute, second = taipei
+    patch_utc_host_clock(monkeypatch, sinopac_module, (hour - 8, minute, second))
+    account = _make_account(sinopac_module, _FakeShioaji())
+    account.trades = {}
+    account.get_price_info = lambda: {"2330": {
+        "收盤價": 100.0, "漲停價": 110.0, "跌停價": 90.0,
+        "適用交易日": pd.Timestamp(session_date),
+    }}  # fmt: skip
+
+    for action in (Action.BUY, Action.SELL):
+        account.create_order(action, "2330", 1, market_order=True)
+        account.create_order(action, "2330", 1, best_price_limit=True)
+
+    up, dn = limits
+    sent = [order.price for _, order in account.api.placed_orders]
+    assert sent == [up, dn, dn, up]

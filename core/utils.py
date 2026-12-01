@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 import numpy as np
 import pandas as pd
@@ -183,6 +184,27 @@ def _round_to_etf_tick(price: float, direction: str = "floor") -> float:
     fn = math.floor if direction == "floor" else math.ceil
     scale = 100 if price < 50 else 20
     return fn(round(price * scale, 6)) / scale
+
+
+def _tw_limit_prices(
+    reference: float, pct: float, etf: bool = False
+) -> tuple[float, float]:
+    """依參考價與漲跌幅算台股漲停、跌停價：漲停往下、跌停往上取到跳動單位"""
+
+    def tick(price: Decimal) -> Decimal:
+        tiers = [(50, "0.01")] if etf else [
+            (10, "0.01"), (50, "0.05"), (100, "0.1"), (500, "0.5"), (1000, "1"),
+        ]  # fmt: skip
+        return Decimal(
+            next((t for bound, t in tiers if price < bound), "0.05" if etf else "5")
+        )
+
+    ref, p = Decimal(str(reference)), Decimal(str(pct))
+    up, dn = ref * (1 + p), ref * (1 - p)
+    return (
+        float((up / tick(up)).to_integral_value(ROUND_FLOOR) * tick(up)),
+        float((dn / tick(dn)).to_integral_value(ROUND_CEILING) * tick(dn)),
+    )
 
 
 def _round_to_us_tick(price: float, direction: str = "floor") -> float:
