@@ -134,7 +134,7 @@ def _taishin(monkeypatch: Any) -> Broker:
         stock=stock,
         accounting=NS(
             skbank_balance=lambda _: NS(available_balance=100.0),
-            bank_balance=lambda _: [NS(available_balance=100.0)],
+            bank_balance=lambda _: NS(available_balance=100.0),
             history_settlement=lambda *_: NS(settlements=[]),
             today_settlement=lambda _: NS(net_amount="0"),
             inventories=lambda _: NS(position_summaries=[], market_value="0"),
