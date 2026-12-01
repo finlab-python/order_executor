@@ -157,17 +157,18 @@ def _round_to_tick(price: float, direction: str = "floor") -> float:
     """
     fn = math.floor if direction == "floor" else math.ceil
     if price <= 10:
-        return fn(round(price, 3) * 100) / 100
+        scale = 100
     elif price <= 50:
-        return fn(price * 20) / 20
+        scale = 20
     elif price <= 100:
-        return fn(price * 10) / 10
+        scale = 10
     elif price <= 500:
-        return fn(price * 2) / 2
+        scale = 2
     elif price <= 1000:
-        return fn(price)
+        scale = 1
     else:
-        return fn(price / 5) * 5
+        return fn(round(price / 5, 6)) * 5
+    return fn(round(price * scale, 6)) / scale
 
 
 def _round_to_etf_tick(price: float, direction: str = "floor") -> float:
