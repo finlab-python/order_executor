@@ -706,6 +706,22 @@ def test_failed_reprice_does_not_place_a_new_order(
     assert broker.placed() == []
 
 
+def _arm_pocket_trade(
+    account: Any, cancelled_status: str | None, status: str = "Submitted"
+) -> None:
+    """口袋當日有一張 status 的委託；刪單把狀態改成 cancelled_status（None 表示不變）"""
+    trade = _odd_lot_trade()
+    trade.order.entid = "p-1"
+    trade.status.status = status
+
+    def cancel(t: Any) -> Any:
+        t.status.status = cancelled_status or t.status.status
+        return t
+
+    account.api.list_trades = lambda: [trade]
+    account.api.cancel_order = cancel
+
+
 def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
     """備好一張原生的有效委託；accepted=False 時券商明確拒絕刪單"""
     account = broker.account
@@ -723,6 +739,9 @@ def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
         account.sdk.stock.cancel_order = lambda *_: OK
         # 不留庫存，只看補單
         account.sdk.accounting.unrealized_gains_and_loses = lambda _: OK
+    elif name == "pocket":
+        # 口袋刪單被拒時不拋錯，回傳狀態沒變的原委託
+        _arm_pocket_trade(account, "Cancelled" if accepted else None)
     elif not accepted:
         broker.reprice["odd_lot_failed_status" if name == "sinopac" else "odd_lot"]()
 
@@ -730,7 +749,9 @@ def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
 @pytest.mark.parametrize("accepted", [True, False])
 @pytest.mark.parametrize("status", [OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED])
 @pytest.mark.parametrize("action", [Action.BUY, Action.SELL])
-@pytest.mark.parametrize("name", ["schwab", "sinopac", "fugle", "binance", "fubon"])
+@pytest.mark.parametrize(
+    "name", ["schwab", "sinopac", "fugle", "binance", "fubon", "pocket"]
+)
 def test_rejected_cancel_stops_sync_before_placing(
     monkeypatch: Any, name: str, action: Action, status: OrderStatus, accepted: bool
 ) -> None:
@@ -761,6 +782,21 @@ def test_fubon_uncancellable_order_that_left_market_is_skipped(
     record = _order_result(can_cancel=False, status=50, filled_qty=1000)
     broker.account.sdk.stock.get_order_results = lambda _: _ok([record])
     broker.account.cancel_order("S1")
+
+
+@pytest.mark.parametrize(
+    "status, still_active",
+    [("Submitted", True), ("PartFilled", True), ("Filled", False)],
+)
+def test_pocket_rate_limited_cancel_raises_only_while_order_is_active(
+    monkeypatch: Any, status: str, still_active: bool
+) -> None:
+    """口袋刪單超過流量限制時回傳 None；重查後委託仍有效才報錯"""
+    account = BROKERS["pocket"](monkeypatch).account
+    _arm_pocket_trade(account, None, status)
+    account.api.cancel_order = lambda _: None
+    with pytest.raises(RuntimeError) if still_active else contextlib.nullcontext():
+        account.cancel_order("p-1")
 
 
 def test_fugle_failed_odd_lot_cancel_leaves_no_reorder_callback(
