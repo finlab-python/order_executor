@@ -200,7 +200,20 @@ class PocketAccount(TWStockAccount):
 
     def cancel_order(self, order_id: str) -> None:
         self.update_trades()
-        self.api.cancel_order(self.trades[order_id])
+        cancelled = self.api.cancel_order(self.trades[order_id])
+        if cancelled is not None and cancelled.status.status == "Cancelled":
+            return
+        # pocketx 刪單被拒時不拋錯：回傳原委託（狀態不變），超過流量限制回傳 None。
+        # 重查後舊單仍有效就報錯，讓 executor 不補下一張
+        self.update_trades()
+        trade = self.trades.get(order_id)
+        live = (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+        if trade is None or map_trade_status(trade.status.status) in live:
+            msg = getattr(getattr(cancelled, "status", None), "msg", "") or "未收到回應"
+            raise RuntimeError(
+                f"cancel_order: 口袋刪單 {order_id} 失敗，委託可能仍在市場上，"
+                f"請確認委託狀態（{msg}）"
+            )
 
     def get_position(self) -> Position:
         positions = self.api.list_positions(self.api.stock_account)
