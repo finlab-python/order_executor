@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from finlab_online.core.enums import OrderCondition
 from finlab_online.portfolio.sync_market_data import (
     calc_position_value,
     compute_existing_asset_value,
@@ -93,6 +94,34 @@ def test_compute_existing_asset_value_prefers_portfolio_market_when_info_missing
         updated_strategies=[],
     )
     assert total == 50.0
+
+
+def test_compute_existing_asset_value_deducts_margin_loan_principal() -> None:
+    close = pd.DataFrame(
+        {"2330": [50.0, 75.0]}, index=pd.to_datetime(["2026-01-02", "2026-01-05"])
+    )
+    market = SimpleNamespace(get_odd_lot=lambda: 1000, get_price=lambda *_, **__: close)
+    info = {
+        "last_market_timestamp": "2026-01-02T13:30:00+08:00",
+        "position": [
+            {
+                "symbol": "2330",
+                "quantity": 2,
+                "order_condition": OrderCondition.MARGIN_TRADING,
+            },
+            {"symbol": "2330", "quantity": 1, "order_condition": OrderCondition.CASH},
+        ],
+    }
+
+    def value(**kwargs: float) -> float:
+        portfolio = {"kept": SimpleNamespace(market=market)}
+        return compute_existing_asset_value({"kept": info}, portfolio, [], **kwargs)
+
+    assert value() == 225000.0
+    # The loan was borrowed at the build-day close (50), not today's 75.
+    assert value(margin_loan_ratio=0.6) == pytest.approx(165000.0)
+    del info["last_market_timestamp"]
+    assert value(margin_loan_ratio=0.6) == pytest.approx(135000.0)
 
 
 def test_fetch_tw_market_snapshot_returns_three_dicts() -> None:
