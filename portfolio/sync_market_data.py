@@ -17,6 +17,8 @@ from finlab.compat import resolve_position_entry_symbol
 from finlab.markets import get_market_by_name
 from finlab.markets.tw import TWMarket
 
+from ..core.enums import OrderCondition
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -56,7 +58,14 @@ def compute_existing_asset_value(
     position_data: Mapping[str, StrategyPositionDataDict],
     portfolio: Mapping[str, PositionScheduler],
     updated_strategies: list[str],
+    *,
+    margin_loan_ratio: float = 0.0,
 ) -> float:
+    """Value the sleeves that are not rebuilt in this update.
+
+    ``margin_loan_ratio`` is the borrowed share of each margin-trading lot;
+    when positive, those loans are excluded so only own capital is counted.
+    """
     asset_value = 0.0
 
     for sid, info in position_data.items():
@@ -79,6 +88,15 @@ def compute_existing_asset_value(
         asset_value += calc_position_value(
             info["position"], lot=sid_lot, price=sid_price
         )
+        if margin_loan_ratio:
+            margin_legs = [
+                p
+                for p in info["position"]
+                if p["order_condition"] == OrderCondition.MARGIN_TRADING
+            ]
+            asset_value -= margin_loan_ratio * calc_position_value(
+                margin_legs, lot=sid_lot, price=sid_price
+            )
 
     return asset_value
 

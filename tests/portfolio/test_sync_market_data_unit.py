@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from finlab_online.core.enums import OrderCondition
 from finlab_online.portfolio.sync_market_data import (
     calc_position_value,
     compute_existing_asset_value,
@@ -93,6 +94,28 @@ def test_compute_existing_asset_value_prefers_portfolio_market_when_info_missing
         updated_strategies=[],
     )
     assert total == 50.0
+
+
+def test_compute_existing_asset_value_excludes_margin_loans_when_asked() -> None:
+    position_data = {
+        "kept": {
+            "position": [
+                {
+                    "symbol": "2330",
+                    "quantity": 2,
+                    "order_condition": OrderCondition.MARGIN_TRADING,
+                },
+                {"symbol": "2330", "quantity": 1, "order_condition": 1},
+            ]
+        }
+    }
+    portfolio = {"kept": SimpleNamespace(market=_market_stub(close={"2330": 50.0}))}
+
+    def value(**kwargs: float) -> float:
+        return compute_existing_asset_value(position_data, portfolio, [], **kwargs)
+
+    assert value() == 150000.0
+    assert value(margin_loan_ratio=0.6) == pytest.approx(90000.0)
 
 
 def test_fetch_tw_market_snapshot_returns_three_dicts() -> None:
