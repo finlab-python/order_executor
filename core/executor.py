@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import logging
 import math
 import numbers
@@ -13,6 +14,7 @@ import requests
 
 from finlab import data
 from finlab.compat import is_typed_strict_mode, resolve_position_entry_symbol
+from finlab.markets.tw import TWMarket
 from .enums import *
 from .position import Position
 
@@ -373,6 +375,7 @@ class OrderExecutor:
             pinfo = self.account.get_price_info()
 
         market = self.account.get_market() if extra_bid_pct != 0 else None
+        today = datetime.datetime.now(TWMarket.tzinfo()).date()
 
         executed_orders: list[dict[str, Any]] = []
         # make orders
@@ -399,6 +402,18 @@ class OrderExecutor:
                 if isinstance(stock.close, numbers.Number)
                 else (stock.bid_price if action == Action.BUY else stock.ask_price)
             )
+
+            # 收盤後有些列已是之後交易日的參考價（除權息、減資時不等於今天收盤價），以它為基準
+            info = pinfo.get(sid) if pinfo else None
+            applies = info.get("適用交易日") if info else None
+            ref = info.get("收盤價") if info else None
+            if (
+                pd.notna(applies)
+                and pd.notna(ref)
+                and pd.Timestamp(applies).date() > today
+                and ref != price
+            ):
+                price = float(ref)
 
             if extra_bid_pct != 0:
                 price = calculate_price_with_extra_bid(

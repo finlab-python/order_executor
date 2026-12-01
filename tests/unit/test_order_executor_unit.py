@@ -10,6 +10,8 @@ import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
+import pandas as pd
+
 # 導入被測試的模組
 from finlab_online.enums import Action, OrderCondition, OrderStatus
 from finlab_online.order_executor import OrderExecutor, Position
@@ -397,6 +399,46 @@ class TestOrderExecutorUnit(MockTestCase, AccountTestMixin):
         # 實際上 OrderExecutor 使用 close 價格而不是 ask_price
         expected_price = 100.0 * 1.05
         self.assertAlmostEqual(actual_price, expected_price, places=2)
+
+    def test_execute_orders_evening_uses_next_session_reference(self) -> None:
+        """晚上下隔天的單、隔天除息：以隔天參考價為基準，不被今天收盤價夾到漲停"""
+        self.mock_account.get_stocks.return_value = {
+            "6488": Mock(close=100.0),
+            "2330": Mock(close=100.0),
+        }
+        self.mock_account.get_price_info = Mock(
+            return_value={
+                # 上櫃：收盤後已是隔天（除息 10 元）的參考價與漲跌停
+                "6488": {
+                    "收盤價": 90.0,
+                    "漲停價": 99.0,
+                    "跌停價": 81.0,
+                    "適用交易日": pd.Timestamp("2026-10-22"),
+                },
+                # 上市：收盤後仍是今天的資料，照舊用收盤價
+                "2330": {
+                    "收盤價": 95.0,
+                    "漲停價": 104.5,
+                    "跌停價": 85.5,
+                    "適用交易日": pd.Timestamp("2026-10-21"),
+                },
+            }
+        )
+        orders = [
+            {"stock_id": sid, "quantity": qty, "order_condition": OrderCondition.CASH}
+            for sid in ("6488", "2330")
+            for qty in (1, -1)
+        ]
+        with patch("finlab_online.order_executor.datetime") as mock_dt:
+            mock_dt.datetime.now.return_value = pd.Timestamp(
+                "2026-10-21 20:00", tz="Asia/Taipei"
+            )
+            OrderExecutor(Position({}), self.mock_account).execute_orders(orders)
+        calls = self.mock_account.create_order.call_args_list
+        self.assertEqual(
+            [(c.kwargs["stock_id"], c.kwargs["price"]) for c in calls],
+            [("6488", 90.0), ("6488", 90.0), ("2330", 100.0), ("2330", 100.0)],
+        )
 
     def test_execute_orders_float_error_not_split_into_1000_odd_lot(self) -> None:
         """張數有浮點誤差時，不拆出 1000 股的零股單"""
