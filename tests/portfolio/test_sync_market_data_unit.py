@@ -96,26 +96,32 @@ def test_compute_existing_asset_value_prefers_portfolio_market_when_info_missing
     assert total == 50.0
 
 
-def test_compute_existing_asset_value_excludes_margin_loans_when_asked() -> None:
-    position_data = {
-        "kept": {
-            "position": [
-                {
-                    "symbol": "2330",
-                    "quantity": 2,
-                    "order_condition": OrderCondition.MARGIN_TRADING,
-                },
-                {"symbol": "2330", "quantity": 1, "order_condition": 1},
-            ]
-        }
+def test_compute_existing_asset_value_deducts_margin_loan_principal() -> None:
+    close = pd.DataFrame(
+        {"2330": [50.0, 75.0]}, index=pd.to_datetime(["2026-01-02", "2026-01-05"])
+    )
+    market = SimpleNamespace(get_odd_lot=lambda: 1000, get_price=lambda *_, **__: close)
+    info = {
+        "last_market_timestamp": "2026-01-02T13:30:00+08:00",
+        "position": [
+            {
+                "symbol": "2330",
+                "quantity": 2,
+                "order_condition": OrderCondition.MARGIN_TRADING,
+            },
+            {"symbol": "2330", "quantity": 1, "order_condition": OrderCondition.CASH},
+        ],
     }
-    portfolio = {"kept": SimpleNamespace(market=_market_stub(close={"2330": 50.0}))}
 
     def value(**kwargs: float) -> float:
-        return compute_existing_asset_value(position_data, portfolio, [], **kwargs)
+        portfolio = {"kept": SimpleNamespace(market=market)}
+        return compute_existing_asset_value({"kept": info}, portfolio, [], **kwargs)
 
-    assert value() == 150000.0
-    assert value(margin_loan_ratio=0.6) == pytest.approx(90000.0)
+    assert value() == 225000.0
+    # The loan was borrowed at the build-day close (50), not today's 75.
+    assert value(margin_loan_ratio=0.6) == pytest.approx(165000.0)
+    del info["last_market_timestamp"]
+    assert value(margin_loan_ratio=0.6) == pytest.approx(135000.0)
 
 
 def test_fetch_tw_market_snapshot_returns_three_dicts() -> None:
