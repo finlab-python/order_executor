@@ -129,3 +129,12 @@ def test_calculate_price_with_extra_bid_tw_etf() -> None:
     assert calculate_price_with_extra_bid(120.15, 0.002, symbol="006208") == 120.35
     assert calculate_price_with_extra_bid(52.35, 0.0005, symbol="0050") == 52.35
     assert calculate_price_with_extra_bid(21.33, -0.001, symbol="00878") == 21.31
+
+
+def test_calculate_price_with_extra_bid_tw_float_error() -> None:
+    # 13.00 * 0.9 = 11.700000000000001，不能往上取整成 11.75
+    assert calculate_price_with_extra_bid(13.0, -0.1) == 11.7
+    # 跌停賣：2.70 * 0.9 = 2.43，不能掛在跌停上一檔 2.44
+    assert calculate_price_with_extra_bid(2.7, -0.1) == 2.43
+    # 1.95 * 1.01 = 1.9695，不能先進位成 1.970 再取整
+    assert calculate_price_with_extra_bid(1.95, 0.01) == 1.96
