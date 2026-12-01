@@ -9,12 +9,14 @@ from decimal import Decimal
 from enum import Enum as _Enum
 from typing import Any
 
+import pandas as pd
 from finlab.config import get_default_market
 from finlab.market import Market
 from finlab.markets.tw import TWMarket
 from .enums import *
 from .position import Position
 from .realtime_normalizers import to_optional_float
+from .utils import _tw_limit_prices
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +367,35 @@ class TWStockAccount(Account):
         """今日收盤價，查不到回傳 None"""
         stock = self.get_stocks([stock_id]).get(stock_id)
         return to_optional_float(getattr(stock, "close", None)) or None
+
+    def _limit_prices(self, stock_id: str, info: dict[str, Any]) -> tuple[float, float]:
+        """委託會進的那個交易日的漲停、跌停價
+
+        14:30 後的委託是下一個交易日的預約單，reference_price 卻要到 18:09 才換成下一個交易日。
+        還沒換時，以今天收盤價當下一個交易日的參考價，照今天的漲跌幅重算。今天的漲跌停
+        不是參考價 ±10%／20%（權證、無漲跌幅限制），或查不到收盤價時，照用今天的。
+        """
+        up, dn = float(info["漲停價"]), float(info["跌停價"])
+        session = info.get("適用交易日")
+        now = datetime.datetime.now(TWMarket.tzinfo())
+        if (
+            pd.isna(session)
+            or now.time() < datetime.time(14, 30)
+            or session.date() > now.date()
+        ):
+            return up, dn
+        ref = to_optional_float(info.get("收盤價"))
+        etf = stock_id.startswith("00")
+        pct = next(
+            (
+                p
+                for p in (0.1, 0.2)
+                if ref and _tw_limit_prices(ref, p, etf) == (up, dn)
+            ),
+            None,
+        )
+        close = self._close_price(stock_id) if pct else None
+        return (up, dn) if close is None else _tw_limit_prices(close, pct, etf)
 
     def _plan_order(
         self,

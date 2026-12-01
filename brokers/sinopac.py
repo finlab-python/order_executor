@@ -520,9 +520,6 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
             logging.warning(f"stock {stock_id} not in price info")
             return ""
 
-        limitup = float(pinfo[stock_id]["漲停價"])
-        limitdn = float(pinfo[stock_id]["跌停價"])
-
         if stock_id not in pinfo:
             raise Exception(f"stock {stock_id} not in price info")
 
@@ -544,17 +541,12 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
 
         if plan.session is TWSession.FIXING:
             price = plan.fixing_price
-        elif market_order:
-            if action == Action.BUY:
-                price = limitup
-            elif action == Action.SELL:
-                price = limitdn
-
-        elif best_price_limit:
-            if action == Action.BUY:
-                price = limitdn
-            elif action == Action.SELL:
-                price = limitup
+        elif market_order or best_price_limit:
+            limitup, limitdn = self._limit_prices(stock_id, pinfo[stock_id])
+            if market_order:
+                price = limitup if action == Action.BUY else limitdn
+            else:
+                price = limitdn if action == Action.BUY else limitup
 
         elif price is None:
             price = self.api.snapshots([contract])[0].close
