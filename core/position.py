@@ -508,8 +508,9 @@ class Position:
                     "weight": p.get("weight"),
                 }
             )
+        # 策略空手或只剩空單時沒有部位可融資
         if not rows:
-            raise ValueError("Empty or incompatible position – nothing to leverage.")
+            return position
         df = pd.DataFrame(rows)
         total_val = df["value"].sum()
         # 要借的錢；每張融資只借到市值的 margin_ratio
