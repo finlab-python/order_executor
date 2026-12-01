@@ -472,6 +472,7 @@ order_executor.cancel_orders()
 ## 下一步
 
 - [下單：單一策略](order_api.md) Position 與 OrderExecutor 的用法，以及下單常見錯誤。
+- [下單：沒成交的部分怎麼補](unfilled_orders.md) 限價單沒成交或只成交一部分時，只補缺口、不疊單，加上價格上限與期限。
 - [換股期間與資料就緒](https://studio.finlab.finance/docs/details/trading-calendar-readiness) 換股從何時開始、為什麼每天都要執行 update()。
 - [多策略組合](https://studio.finlab.finance/docs/workflows/multi_strategy_portfolio) 合併三個策略的完整流程：配置權重、檢查風險、每天自動同步。
 - [finlab.portfolio API](https://studio.finlab.finance/docs/reference/portfolio) Portfolio 與 PortfolioSyncManager 的完整參數。

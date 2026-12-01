@@ -456,6 +456,7 @@ For Taiwan stocks, positions in full-delivery, disposition or alert stocks requi
 ## Next steps
 
 - [Orders: one strategy](order_api.md) How Position and OrderExecutor work, and fixes for common order errors.
+- [Orders: topping up what didn't fill](unfilled_orders.md) After an unfilled or partly filled limit order, buy only the gap without stacking orders, with a price cap and a deadline.
 - [Multi-strategy portfolios](https://studio.finlab.finance/en/docs/workflows/multi_strategy_portfolio) Weight allocation, risk parity and rebalancing for a combined portfolio.
 - [finlab.portfolio API](https://studio.finlab.finance/en/docs/reference/portfolio) Every Portfolio and PortfolioSyncManager parameter.
 - [finlab.online API](online.md) Position, OrderExecutor and the broker account classes.
