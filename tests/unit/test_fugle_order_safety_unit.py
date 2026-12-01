@@ -62,6 +62,26 @@ def test_get_position_quantity_by_trade(monkeypatch: Any, row: dict, expected: f
     assert [float(p["quantity"]) for p in position.position] == [expected]
 
 
+@pytest.mark.parametrize(
+    "quote, expected",
+    [
+        ({"referencePrice": 90.0, "previousClose": 100.0}, 90.0),  # 開盤前、今天除息 10 元
+        ({"previousClose": 100.0}, 100.0),  # 沒有參考價才退回昨收
+        ({"lastTrade": {}, "closePrice": 95.0, "highPrice": 95.0, "lowPrice": 95.0,
+          "openPrice": 95.0, "referencePrice": 90.0, "previousClose": 100.0}, 95.0),
+    ],
+)
+def test_get_stocks_without_trade_uses_reference_price(
+    monkeypatch: Any, quote: dict, expected: float
+) -> None:
+    fugle = _import_fugle(monkeypatch)
+    account = _account(fugle, None)
+    account.market_api_key = "key"
+    quote = {"symbol": "2330", **quote}
+    monkeypatch.setattr(fugle.requests, "get", lambda *a, **k: types.SimpleNamespace(json=lambda: quote))
+    assert account.get_stocks(["2330"])["2330"].close == expected
+
+
 def test_create_order_day_trading_long_sends_cash_trade(monkeypatch: Any) -> None:
     fugle = _import_fugle(monkeypatch)
     placed: list[dict] = []
