@@ -585,8 +585,12 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                 json_response = res.json()
                 ret[s] = to_finlab_stock(json_response)
 
+                # 今天還沒成交時用今日參考價（除權息日不等於昨收），沒有才退回昨收
                 if math.isnan(ret[s].close):
-                    ret[s].close = json_response["previousClose"]
+                    ret[s].close = (
+                        json_response.get("referencePrice")
+                        or json_response["previousClose"]
+                    )
 
             except Exception as e:
                 logging.warning(f"Fugle API: cannot get stock {s}")
