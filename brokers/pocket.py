@@ -207,7 +207,8 @@ class PocketAccount(TWStockAccount):
         # 重查後舊單仍有效就報錯，讓 executor 不補下一張
         self.update_trades()
         trade = self.trades.get(order_id)
-        if trade is None or trade.status.status in _ACTIVE_STATUSES:
+        live = (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED)
+        if trade is None or map_trade_status(trade.status.status) in live:
             msg = getattr(getattr(cancelled, "status", None), "msg", "") or "未收到回應"
             raise RuntimeError(
                 f"cancel_order: 口袋刪單 {order_id} 失敗，委託可能仍在市場上，"
@@ -414,9 +415,6 @@ class PocketAccount(TWStockAccount):
         orders = buy_orders + sell_orders
 
         return [o for o in orders if start <= o.time <= end]
-
-
-_ACTIVE_STATUSES = ("PendingSubmit", "PreSubmitted", "Submitted", "PartFilled")
 
 
 def map_trade_status(status: str) -> OrderStatus:

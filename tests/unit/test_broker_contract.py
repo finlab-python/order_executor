@@ -786,7 +786,7 @@ def test_fubon_uncancellable_order_that_left_market_is_skipped(
 
 @pytest.mark.parametrize(
     "status, still_active",
-    [("Submitted", True), ("PartFilled", True), ("Filled", False)],
+    [("Submitted", True), ("Filling", True), ("PartFilled", True), ("Filled", False)],
 )
 def test_pocket_rate_limited_cancel_raises_only_while_order_is_active(
     monkeypatch: Any, status: str, still_active: bool
