@@ -434,6 +434,58 @@ class TestMarginCashPositionCombine:
         total_qty = sum(p["quantity"] for p in payload)
         assert total_qty == Decimal(5)
 
+    @staticmethod
+    def _pos(*entries):
+        # 券商回報 Decimal 數量、pm 存的目標是一般數字，照同步時的型別建
+        return Position.from_list(
+            [
+                {"symbol": s, "stock_id": s, "quantity": q, "order_condition": c}
+                for s, q, c in entries
+            ]
+        )
+
+    @staticmethod
+    def _held(position):
+        return {
+            (p["symbol"], p["order_condition"]): float(p["quantity"])
+            for p in position.position
+            if p["quantity"] != 0
+        }
+
+    @pytest.mark.parametrize(
+        "account, ideal",
+        [
+            (
+                [],
+                [
+                    ("2330", 3, OrderCondition.CASH),
+                    ("1101", -2, OrderCondition.SHORT_SELLING),
+                ],
+            ),
+            ([("1101", Decimal(-2), OrderCondition.SHORT_SELLING)], []),
+            ([], [("2330", 2, OrderCondition.DAY_TRADING_LONG)]),
+            ([], [("2330", -2, OrderCondition.DAY_TRADING_SHORT)]),
+        ],
+    )
+    def test_other_conditions_keep_target(self, account, ideal):
+        merged = margin_cash_position_combine(self._pos(*account), self._pos(*ideal))
+        assert self._held(merged) == self._held(self._pos(*ideal))
+
+    def test_whole_lots_skips_odd_lot_cancel(self):
+        account = self._pos(
+            ("2330", Decimal(2), OrderCondition.MARGIN_TRADING),
+            ("2330", Decimal("0.05"), OrderCondition.CASH),
+        )
+        ideal = self._pos(("2330", 3, OrderCondition.MARGIN_TRADING))
+        merged = margin_cash_position_combine(account, ideal, whole_lots=True)
+        assert self._held(merged) == {("2330", OrderCondition.MARGIN_TRADING): 3}
+
+    def test_whole_lots_still_cancels_whole_lots(self):
+        account = self._pos(("2330", Decimal("1.5"), OrderCondition.CASH))
+        ideal = self._pos(("2330", 1, OrderCondition.MARGIN_TRADING))
+        merged = margin_cash_position_combine(account, ideal, whole_lots=True)
+        assert self._held(merged) == {("2330", OrderCondition.CASH): 1}
+
     def test_class_level_static_method_still_works(self):
         """Verify the delegation on PortfolioSyncManager class works."""
         from finlab_online.portfolio import PortfolioSyncManager
