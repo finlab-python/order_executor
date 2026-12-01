@@ -44,7 +44,8 @@ def top_up(executor, plan, today, **kwargs):
     """If orders are still open, cancel them and place nothing this round; otherwise fill the gap to the target"""
     account = executor.account
     if any(o.status in OPEN for o in account.get_orders().values()):
-        executor.execute_orders([], **kwargs)  # cancel only; bad arguments raise first, a preview cancels nothing
+        if not kwargs.get("view_only"):  # a preview cancels nothing
+            executor.cancel_orders()
         print("Orders still open; nothing placed this round")
         return []
     orders = executor.generate_orders()
@@ -53,7 +54,7 @@ def top_up(executor, plan, today, **kwargs):
     keep = []
     for o in orders:
         sid = o["stock_id"]
-        if o["quantity"] > 0:  # sells are never held back
+        if o["quantity"] > 0 and sid in plan:  # no limits on sells, or on covering stocks outside the target
             rule = plan[sid]
             if today > rule["until"]:
                 print(f"{sid} past its deadline {rule['until']}; no more top-ups")
@@ -73,7 +74,7 @@ Each round, `top_up` first checks the account for open orders:
 Buys must also pass two limits you choose, kept in `plan`:
 
 - **Price cap**: the price when the target was first seen × (1 + `max_up`), 3% in the example. Above it, nothing is bought this round; the top-up waits for the price to come back. The cap is compared with the current price; a positive `extra_bid_pct` places the order above it.
-- **Deadline**: `days` calendar days after the target was first seen, 2 in the example. After that, nothing more is bought; what wasn't bought stays in cash until a rebalance or a stop-loss changes the target.
+- **Deadline**: `days` calendar days (weekends and holidays count) after the target was first seen, 2 in the example. After that, nothing more is bought; what wasn't bought stays in cash until a rebalance or a stop-loss changes the target.
 
 When a target quantity changes (a rebalance, a strategy added or removed), `refresh_plan` records a new cap and deadline from the current price. When a stop-loss or a new signal drops a stock from the target, its plan is dropped too, the old top-up order in the account is cancelled, and what was already bought is sold to match the target.
 
@@ -318,7 +319,7 @@ SELL        2330       X 0.1        @ 1000.0       CASH
   plan {}
 ```
 
-From "No fill" on, the first line of each case is the 300-share order from the first round on December 1. Whenever you change your own rules (cap, deadline, whole lots only), run it again and check every case does what you want before connecting a real account. After connecting, run a few days on your broker's paper account or with `view_only=True` first.
+From "No fill" on, the first line of each case is the 300-share order from the first round on December 1. Whenever you change your own rules (cap, deadline, whole lots only), run it again and check every case does what you want before connecting a real account. After connecting, run a few days on your broker's paper account or with `view_only=True` first; while previewing, point `PLAN` at another file name and start live trading from an empty plan, so deadlines count from your first live day.
 
 ## Keep the fills and review the top-ups
 

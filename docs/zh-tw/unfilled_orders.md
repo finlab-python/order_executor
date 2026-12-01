@@ -44,7 +44,8 @@ def top_up(executor, plan, today, **kwargs):
     """有還沒成交的委託就先撤、這一輪不下單；沒有才依目標補缺口"""
     account = executor.account
     if any(o.status in OPEN for o in account.get_orders().values()):
-        executor.execute_orders([], **kwargs)  # 只撤單：參數不對時先報錯，預覽時不撤
+        if not kwargs.get("view_only"):  # 預覽時不撤單
+            executor.cancel_orders()
         print("還有沒成交的委託，這一輪不下單")
         return []
     orders = executor.generate_orders()
@@ -53,7 +54,7 @@ def top_up(executor, plan, today, **kwargs):
     keep = []
     for o in orders:
         sid = o["stock_id"]
-        if o["quantity"] > 0:  # 賣出不設限，策略要出場就照出
+        if o["quantity"] > 0 and sid in plan:  # 賣出、回補不在目標裡的股票不設限
             rule = plan[sid]
             if today > rule["until"]:
                 print(f"{sid} 過了補單期限 {rule['until']}，不再補")
@@ -73,7 +74,7 @@ def top_up(executor, plan, today, **kwargs):
 買進要先過兩道你自己定的界線，記在 `plan`：
 
 - **價格上限**：第一次看到這個目標時的現價 ×（1 + `max_up`），範例是 3%。現價超過就這一輪不買，等價格回來再補。比的是現價；用正的 `extra_bid_pct` 追價時，委託價會比現價高。
-- **期限**：第一次看到目標後的 `days` 個日曆天，範例是 2 天。過了就不再補，沒買到的部分留在現金，直到換股或停損讓目標改變。
+- **期限**：第一次看到目標後的 `days` 個日曆天（週末、假日也算），範例是 2 天。過了就不再補，沒買到的部分留在現金，直到換股或停損讓目標改變。
 
 目標的張數一變（換股、加減策略），`refresh_plan` 就用當時的現價重記上限與期限。停損或新訊號把股票移出目標時，計畫跟著刪掉，帳戶裡舊的補單會被撤掉，已經買到的部分照目標賣出。
 
@@ -318,7 +319,7 @@ SELL        2330       X 0.1        @ 1000.0       CASH
   補單計畫 {}
 ```
 
-從「沒成交」起的六個情境，第一行都是 12 月 1 日第一輪下的 300 股。改了自己的規則（上限、期限、只補整張）就再跑一次，確認每種情況都是你要的結果，再接上真的帳戶。接上後，先用券商的模擬帳戶或 `view_only=True` 跑幾天。
+從「沒成交」起的六個情境，第一行都是 12 月 1 日第一輪下的 300 股。改了自己的規則（上限、期限、只補整張）就再跑一次，確認每種情況都是你要的結果，再接上真的帳戶。接上後，先用券商的模擬帳戶或 `view_only=True` 跑幾天；預覽時把 `PLAN` 換成另一個檔名，正式上線從空的計畫開始，期限才會從上線那天算。
 
 ## 保存成交，覆盤補單的效果
 
