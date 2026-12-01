@@ -38,15 +38,13 @@ def refresh_plan(plan, executor, today, max_up=0.03, days=2):
             "max_price": round(float(prices[sid]) * (1 + max_up), 2),
             "until": until.isoformat(),
         }
-    return plan
 
 
 def top_up(executor, plan, today, **kwargs):
     """If orders are still open, cancel them and place nothing this round; otherwise fill the gap to the target"""
     account = executor.account
     if any(o.status in OPEN for o in account.get_orders().values()):
-        if not kwargs.get("view_only"):  # a preview cancels nothing
-            executor.cancel_orders()
+        executor.execute_orders([], **kwargs)  # cancel only; bad arguments raise first, a preview cancels nothing
         print("Orders still open; nothing placed this round")
         return []
     orders = executor.generate_orders()
@@ -77,9 +75,9 @@ Buys must also pass two limits you choose, kept in `plan`:
 - **Price cap**: the price when the target was first seen × (1 + `max_up`), 3% in the example. Above it, nothing is bought this round; the top-up waits for the price to come back. The cap is compared with the current price; a positive `extra_bid_pct` places the order above it.
 - **Deadline**: `days` calendar days after the target was first seen, 2 in the example. After that, nothing more is bought; what wasn't bought stays in cash until a rebalance or a stop-loss changes the target.
 
-When a target quantity changes (a rebalance, a strategy added or removed), `refresh_plan` records a new cap and deadline from the current price. When a stop-loss or a new signal drops a stock from the target, its plan is dropped too, the old top-up order in the account is cancelled, and what was already bought is sold to match the target. Sells have no cap or deadline: when the strategy exits, it exits.
+When a target quantity changes (a rebalance, a strategy added or removed), `refresh_plan` records a new cap and deadline from the current price. When a stop-loss or a new signal drops a stock from the target, its plan is dropped too, the old top-up order in the account is cancelled, and what was already bought is sold to match the target.
 
-`max_up` and `days` are example values; choose them for your strategy. `finlab-online` has no built-in setting for either. Other arguments to `top_up` go to `execute_orders`, for example `top_up(executor, plan, today, extra_bid_pct=-0.01)`; `view_only=True` previews without cancelling or placing anything.
+Choose `max_up` and `days` for your strategy; `finlab-online` has no built-in setting for either. Other arguments to `top_up` go to `execute_orders`, for example `top_up(executor, plan, today, extra_bid_pct=-0.01)`; `view_only=True` previews without cancelling or placing anything.
 
 ## Connect it to PortfolioSyncManager
 
@@ -89,6 +87,7 @@ Keep running `pm.update()` and `pm.to_local()` every day as before. The top-up p
 import datetime
 import json
 import os
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from finlab.online.sinopac_account import SinopacAccount
@@ -96,7 +95,8 @@ from finlab.portfolio import PortfolioSyncManager
 from top_up_rules import refresh_plan, top_up
 
 PLAN = "top_up_plan.json"
-today = datetime.date.today().isoformat()  # set the computer clock to Taipei time
+now = datetime.datetime.now(ZoneInfo("Asia/Taipei"))
+today = now.date().isoformat()
 
 pm = PortfolioSyncManager.from_local()
 account = SinopacAccount()  # other brokers: see "Orders: many strategies"
@@ -115,7 +115,7 @@ with open(PLAN, "w") as f:
 # keep every order's state from this round for review
 rows = [{k: getattr(v, "name", v) for k, v in vars(o).items() if k != "org_order"}
         for o in account.get_orders().values()]
-pd.DataFrame(rows).to_csv(f"orders_{datetime.datetime.now():%Y%m%d_%H%M}.csv", index=False)
+pd.DataFrame(rows).to_csv(f"orders_{now:%Y%m%d_%H%M}.csv", index=False)
 ```
 
 One top-up takes at least two rounds, one to cancel and one to place again; the time between rounds is how long an order stays working.
@@ -127,6 +127,7 @@ No broker, no real orders: `PaperAccount` implements the `Account` interface as 
 ```python
 import datetime
 import logging
+from dataclasses import replace
 
 from finlab.online import (
     Account,
@@ -178,8 +179,7 @@ class PaperAccount(Account):
 
     def get_orders(self):
         return {
-            oid: Order(o.order_id, o.stock_id, o.action, o.price, o.quantity / 1000,
-                       o.filled_quantity / 1000, o.status, o.order_condition, o.time)
+            oid: replace(o, quantity=o.quantity / 1000, filled_quantity=o.filled_quantity / 1000)
             for oid, o in self.orders.items()
         }
 
@@ -187,7 +187,7 @@ class PaperAccount(Account):
         return {s: Stock(s, *[self.prices[s]] * 5, 0, self.prices[s], 0) for s in stock_ids}
 
     def get_position(self):
-        return Position({s: n / 1000 for s, n in self.shares.items() if n})
+        return Position({s: n / 1000 for s, n in self.shares.items()})
 
     def get_total_balance(self):
         return 0
@@ -199,7 +199,7 @@ class PaperAccount(Account):
         return 0
 
     def sep_odd_lot_order(self):
-        return False  # one order per stock, easier to read
+        return False  # one order per stock, so create_order always gets lots
 
 
 def show(acc):
@@ -217,45 +217,46 @@ def start(title, held=0):
     if held:
         acc.shares["2330"] = held
     executor = OrderExecutor(Position({"2330": 0.3}), acc)
-    plan = refresh_plan({}, executor, "2026-12-01")
+    plan = {}
+    refresh_plan(plan, executor, "2026-12-01")
     top_up(executor, plan, "2026-12-01")
     show(acc)
     return acc, executor, plan
 
 
-def next_rounds(acc, executor, plan, today):
+def next_rounds(executor, plan, today):
     """The next round cancels the old order, the one after recomputes and tops up"""
     for _ in range(2):
         refresh_plan(plan, executor, today)
         top_up(executor, plan, today)
-    show(acc)
+    show(executor.account)
 
 
 for held in (100, 200, 300):
     start(f"Already hold {held} shares", held)
 
 acc, executor, plan = start("No fill: cancel, then place 300 again, never stacked")
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("100 filled: top up only 200")
 acc.fill("1", 100)
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("Cancel not taking effect: no new order")
 acc.cancel_works = False
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("Past the deadline: no more top-ups")
-next_rounds(acc, executor, plan, "2026-12-04")
+next_rounds(executor, plan, "2026-12-04")
 
 acc, executor, plan = start("Above the price cap: skipped")
 acc.prices["2330"] = 1040.0
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("Stop-loss after 100 filled: cancel the top-up, sell what was bought")
 acc.fill("1", 100)
 executor = OrderExecutor(Position({}), acc)
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 print(f"  plan {plan}")
 ```
 
@@ -317,25 +318,18 @@ SELL        2330       X 0.1        @ 1000.0       CASH
   plan {}
 ```
 
-The first line of every case is the 300-share order from the first round on December 1. Whenever you change your own rules (cap, deadline, whole lots only), run it again and check every case does what you want before connecting a real account. After connecting, run a few days on your broker's paper account or with `view_only=True` first.
+From "No fill" on, the first line of each case is the 300-share order from the first round on December 1. Whenever you change your own rules (cap, deadline, whole lots only), run it again and check every case does what you want before connecting a real account. After connecting, run a few days on your broker's paper account or with `view_only=True` first.
 
 ## Keep the fills and review the top-ups
 
-The script above saves an `orders_*.csv` every round: each order's price, quantity, filled quantity and status. To see how far your holdings are from the target and what the top-ups really earned, fetch the fills from your broker with `TradeReview.from_account()` after the close and compare them with the target (`account` and `pm` come from the script above):
+The script above saves an `orders_*.csv` every round: each order's price, quantity, filled quantity and status. To see how far your holdings are from the target and what the top-ups really earned, fetch the fills from your broker with `TradeReview.from_account()` after the close and compare them with the top-up target (`account`, `plan` and `today` come from the script above):
 
 ```python
-import datetime
-
-import pandas as pd
 from finlab.portfolio import TradeReview
 
-today = datetime.date.today().isoformat()
 review = TradeReview.from_account(account, start="2026-12-01")
-# Taiwan quantities are in lots; multiply by 1000 for shares
-target = pd.DataFrame(
-    {p["stock_id"]: [float(p["quantity"]) * 1000] for p in pm.get_position().position},
-    index=[today],
-)
+# plan targets are in lots; Taiwan stocks multiply by 1000 for shares
+target = pd.DataFrame({s: [r["target"] * 1000] for s, r in plan.items()}, index=[today])
 review.compare(target)  # diff is actual minus target; negative means shares still missing
 ```
 

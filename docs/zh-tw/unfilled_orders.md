@@ -38,15 +38,13 @@ def refresh_plan(plan, executor, today, max_up=0.03, days=2):
             "max_price": round(float(prices[sid]) * (1 + max_up), 2),
             "until": until.isoformat(),
         }
-    return plan
 
 
 def top_up(executor, plan, today, **kwargs):
     """有還沒成交的委託就先撤、這一輪不下單；沒有才依目標補缺口"""
     account = executor.account
     if any(o.status in OPEN for o in account.get_orders().values()):
-        if not kwargs.get("view_only"):  # 預覽時不撤單
-            executor.cancel_orders()
+        executor.execute_orders([], **kwargs)  # 只撤單：參數不對時先報錯，預覽時不撤
         print("還有沒成交的委託，這一輪不下單")
         return []
     orders = executor.generate_orders()
@@ -77,9 +75,9 @@ def top_up(executor, plan, today, **kwargs):
 - **價格上限**：第一次看到這個目標時的現價 ×（1 + `max_up`），範例是 3%。現價超過就這一輪不買，等價格回來再補。比的是現價；用正的 `extra_bid_pct` 追價時，委託價會比現價高。
 - **期限**：第一次看到目標後的 `days` 個日曆天，範例是 2 天。過了就不再補，沒買到的部分留在現金，直到換股或停損讓目標改變。
 
-目標的張數一變（換股、加減策略），`refresh_plan` 就用當時的現價重記上限與期限。停損或新訊號把股票移出目標時，計畫跟著刪掉，帳戶裡舊的補單會被撤掉，已經買到的部分照目標賣出。賣出不設上限與期限，策略要出場就照出。
+目標的張數一變（換股、加減策略），`refresh_plan` 就用當時的現價重記上限與期限。停損或新訊號把股票移出目標時，計畫跟著刪掉，帳戶裡舊的補單會被撤掉，已經買到的部分照目標賣出。
 
-`max_up`、`days` 是範例值，請依你的策略決定；`finlab-online` 沒有內建這兩個參數。`top_up` 其他的參數會傳給 `execute_orders`，例如 `top_up(executor, plan, today, extra_bid_pct=-0.01)`；傳 `view_only=True` 只預覽，不撤單也不下單。
+`max_up`、`days` 請依你的策略決定，`finlab-online` 沒有內建這兩個參數。`top_up` 其他的參數會傳給 `execute_orders`，例如 `top_up(executor, plan, today, extra_bid_pct=-0.01)`；傳 `view_only=True` 只預覽，不撤單也不下單。
 
 ## 接上 PortfolioSyncManager
 
@@ -89,6 +87,7 @@ def top_up(executor, plan, today, **kwargs):
 import datetime
 import json
 import os
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from finlab.online.sinopac_account import SinopacAccount
@@ -96,7 +95,8 @@ from finlab.portfolio import PortfolioSyncManager
 from top_up_rules import refresh_plan, top_up
 
 PLAN = "top_up_plan.json"
-today = datetime.date.today().isoformat()  # 電腦的時鐘請設成台北時間
+now = datetime.datetime.now(ZoneInfo("Asia/Taipei"))
+today = now.date().isoformat()
 
 pm = PortfolioSyncManager.from_local()
 account = SinopacAccount()  # 其他券商的連線方式見「下單：多策略」
@@ -115,7 +115,7 @@ with open(PLAN, "w") as f:
 # 留下這一輪每筆委託的狀態，覆盤用
 rows = [{k: getattr(v, "name", v) for k, v in vars(o).items() if k != "org_order"}
         for o in account.get_orders().values()]
-pd.DataFrame(rows).to_csv(f"orders_{datetime.datetime.now():%Y%m%d_%H%M}.csv", index=False)
+pd.DataFrame(rows).to_csv(f"orders_{now:%Y%m%d_%H%M}.csv", index=False)
 ```
 
 要補一次至少要跑兩輪：一輪撤單、一輪重下，兩輪之間的間隔就是委託掛著的時間。
@@ -127,6 +127,7 @@ pd.DataFrame(rows).to_csv(f"orders_{datetime.datetime.now():%Y%m%d_%H%M}.csv", i
 ```python
 import datetime
 import logging
+from dataclasses import replace
 
 from finlab.online import (
     Account,
@@ -178,8 +179,7 @@ class PaperAccount(Account):
 
     def get_orders(self):
         return {
-            oid: Order(o.order_id, o.stock_id, o.action, o.price, o.quantity / 1000,
-                       o.filled_quantity / 1000, o.status, o.order_condition, o.time)
+            oid: replace(o, quantity=o.quantity / 1000, filled_quantity=o.filled_quantity / 1000)
             for oid, o in self.orders.items()
         }
 
@@ -187,7 +187,7 @@ class PaperAccount(Account):
         return {s: Stock(s, *[self.prices[s]] * 5, 0, self.prices[s], 0) for s in stock_ids}
 
     def get_position(self):
-        return Position({s: n / 1000 for s, n in self.shares.items() if n})
+        return Position({s: n / 1000 for s, n in self.shares.items()})
 
     def get_total_balance(self):
         return 0
@@ -199,7 +199,7 @@ class PaperAccount(Account):
         return 0
 
     def sep_odd_lot_order(self):
-        return False  # 整股零股不拆成兩筆，方便看結果
+        return False  # 整股零股不拆單，create_order 收到的都是張數
 
 
 def show(acc):
@@ -217,45 +217,46 @@ def start(title, held=0):
     if held:
         acc.shares["2330"] = held
     executor = OrderExecutor(Position({"2330": 0.3}), acc)
-    plan = refresh_plan({}, executor, "2026-12-01")
+    plan = {}
+    refresh_plan(plan, executor, "2026-12-01")
     top_up(executor, plan, "2026-12-01")
     show(acc)
     return acc, executor, plan
 
 
-def next_rounds(acc, executor, plan, today):
+def next_rounds(executor, plan, today):
     """下一輪撤掉舊單，再下一輪重算補單"""
     for _ in range(2):
         refresh_plan(plan, executor, today)
         top_up(executor, plan, today)
-    show(acc)
+    show(executor.account)
 
 
 for held in (100, 200, 300):
     start(f"已有 {held} 股", held)
 
 acc, executor, plan = start("沒成交：撤掉後重下 300 股，不疊單")
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("成交 100 股：只補 200 股")
 acc.fill("1", 100)
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("撤單沒生效：不下新單")
 acc.cancel_works = False
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("過了期限：不再補")
-next_rounds(acc, executor, plan, "2026-12-04")
+next_rounds(executor, plan, "2026-12-04")
 
 acc, executor, plan = start("漲過上限：這次不補")
 acc.prices["2330"] = 1040.0
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 
 acc, executor, plan = start("成交 100 股後停損：撤掉補單、賣出已買的")
 acc.fill("1", 100)
 executor = OrderExecutor(Position({}), acc)
-next_rounds(acc, executor, plan, "2026-12-01")
+next_rounds(executor, plan, "2026-12-01")
 print(f"  補單計畫 {plan}")
 ```
 
@@ -317,25 +318,18 @@ SELL        2330       X 0.1        @ 1000.0       CASH
   補單計畫 {}
 ```
 
-每個情境的第一行都是 12 月 1 日第一輪下的 300 股。改了自己的規則（上限、期限、只補整張）就再跑一次，確認每種情況都是你要的結果，再接上真的帳戶。接上後，先用券商的模擬帳戶或 `view_only=True` 跑幾天。
+從「沒成交」起的六個情境，第一行都是 12 月 1 日第一輪下的 300 股。改了自己的規則（上限、期限、只補整張）就再跑一次，確認每種情況都是你要的結果，再接上真的帳戶。接上後，先用券商的模擬帳戶或 `view_only=True` 跑幾天。
 
 ## 保存成交，覆盤補單的效果
 
-上面的腳本每一輪存一份 `orders_*.csv`：每筆委託的價格、張數、已成交張數與狀態。要看實際持股和目標差多少、補單後的真實報酬，收盤後用 `TradeReview.from_account()` 從券商抓成交，再和目標比（`account`、`pm` 沿用上一段的腳本）：
+上面的腳本每一輪存一份 `orders_*.csv`：每筆委託的價格、張數、已成交張數與狀態。要看實際持股和目標差多少、補單後的真實報酬，收盤後用 `TradeReview.from_account()` 從券商抓成交，再和補單的目標比（`account`、`plan`、`today` 沿用上一段的腳本）：
 
 ```python
-import datetime
-
-import pandas as pd
 from finlab.portfolio import TradeReview
 
-today = datetime.date.today().isoformat()
 review = TradeReview.from_account(account, start="2026-12-01")
-# 台股的張數乘 1000 換成股數
-target = pd.DataFrame(
-    {p["stock_id"]: [float(p["quantity"]) * 1000] for p in pm.get_position().position},
-    index=[today],
-)
+# plan 記的目標是張數，台股乘 1000 換成股數
+target = pd.DataFrame({s: [r["target"] * 1000] for s, r in plan.items()}, index=[today])
 review.compare(target)  # diff 是實際減目標，負數就是還沒補上的股數
 ```
 
