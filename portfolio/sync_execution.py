@@ -45,7 +45,11 @@ def build_order_executor(
     ideal_position = get_position(data, market_name=market_name, at=at)
 
     if consider_margin_as_asset:
-        ideal_position = margin_cash_position_combine(account_position, ideal_position)
+        ideal_position = margin_cash_position_combine(
+            account_position,
+            ideal_position,
+            whole_lots=account.sep_odd_lot_order(),
+        )
 
     return OrderExecutor(ideal_position, account)
 

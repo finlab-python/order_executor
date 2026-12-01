@@ -23,17 +23,22 @@ def _quantity(entry: dict[str, object]) -> Decimal:
     return cast("Decimal", entry["quantity"])
 
 
-def margin_cash_position_combine(acp: Position, idp: Position) -> Position:
+def margin_cash_position_combine(
+    acp: Position, idp: Position, whole_lots: bool = False
+) -> Position:
     """Merge cash and margin-trading positions to avoid redundant orders.
 
     When the diff between the ideal and account positions contains
     opposing quantities for the same symbol across CASH and
     MARGIN_TRADING conditions, the opposing amounts cancel out so
-    that only the net difference is traded.
+    that only the net difference is traded. Diffs under other order
+    conditions (short selling, day trading) are kept as they are.
 
     Args:
         acp: Current account position.
         idp: Ideal (target) position.
+        whole_lots: Cancel only whole lots (Taiwan: odd lots cannot be
+            bought on margin, so a fractional margin leg would be rejected).
 
     Returns:
         Adjusted ideal position with cancelled cross-condition quantities.
@@ -61,6 +66,11 @@ def margin_cash_position_combine(acp: Position, idp: Position) -> Position:
             continue
 
         reduce_amount = min(abs(cash_quantity), abs(margin_quantity))
+        if whole_lots:
+            # 先換成股數再取整張，避免 0.9999999999999999 張被當成 0 張
+            reduce_amount = round(reduce_amount * 1000) // 1000
+            if reduce_amount == 0:
+                continue
 
         if cash_quantity > 0:
             cash_entry["quantity"] = cash_quantity - reduce_amount
@@ -69,8 +79,16 @@ def margin_cash_position_combine(acp: Position, idp: Position) -> Position:
             cash_entry["quantity"] = cash_quantity + reduce_amount
             margin_entry["quantity"] = margin_quantity - reduce_amount
 
-    newdiff_items = [p for p in cash.values() if p["quantity"] != 0] + [
-        p for p in margin_trading.values() if p["quantity"] != 0
+    others = [
+        p
+        for p in diff.position
+        if p["order_condition"]
+        not in (OrderCondition.CASH, OrderCondition.MARGIN_TRADING)
     ]
+    newdiff_items = (
+        [p for p in cash.values() if p["quantity"] != 0]
+        + [p for p in margin_trading.values() if p["quantity"] != 0]
+        + others
+    )
     newdiff = Position.from_list(newdiff_items)
     return idp - diff + newdiff

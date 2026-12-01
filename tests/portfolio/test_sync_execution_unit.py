@@ -15,7 +15,9 @@ pytestmark = pytest.mark.unit
 
 
 def test_build_order_executor_combines_margin_positions_when_requested() -> None:
-    account = SimpleNamespace(get_position=lambda: "account-position")
+    account = SimpleNamespace(
+        get_position=lambda: "account-position", sep_odd_lot_order=lambda: True
+    )
 
     with (
         patch(
@@ -43,7 +45,9 @@ def test_build_order_executor_combines_margin_positions_when_requested() -> None
     mock_get_position.assert_called_once_with(
         {"position": {}}, market_name="tw_stock", at="open"
     )
-    mock_combine.assert_called_once_with("account-position", "ideal-position")
+    mock_combine.assert_called_once_with(
+        "account-position", "ideal-position", whole_lots=True
+    )
     mock_executor.assert_called_once_with("combined-position", account)
 
 
