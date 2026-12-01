@@ -459,6 +459,20 @@ def test_leverage_rejects_target_that_margin_cannot_finance() -> None:
         _leveraged({"A": 0.1, "C": 0.9})
 
 
+@pytest.mark.parametrize("weights", [{}, {"A": -0.5, "B": -0.5}])
+def test_leverage_without_cash_longs_keeps_target(weights: dict[str, float]) -> None:
+    # 策略空手或只剩空單時沒有部位可融資，照樣回傳目標
+    assert _legs(_leveraged(weights, short_selling=True)) == _legs(
+        Position.from_weight(
+            weights,
+            fund=3_000_000 * 1.2,
+            price=_LEVERAGE_PRICE,
+            board_lot_size=1000,
+            short_selling=True,
+        )
+    )
+
+
 def test_leverage_does_not_double_margin_trading_holdings() -> None:
     with pytest.raises(ValueError, match="margin_trading"):
         _leveraged({"A": 0.5, "B": 0.5}, margin_trading=True)
