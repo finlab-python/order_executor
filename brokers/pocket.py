@@ -140,6 +140,8 @@ class PocketAccount(TWStockAccount):
 
         action = "Buy" if action == Action.BUY else "Sell"
 
+        daytrade_short = order_cond == OrderCondition.DAY_TRADING_SHORT
+
         order_cond = {
             OrderCondition.CASH: "Cash",
             OrderCondition.MARGIN_TRADING: "MarginTrading",
@@ -159,6 +161,7 @@ class PocketAccount(TWStockAccount):
             ),
             order_type="ROD",
             order_cond=order_cond,
+            daytrade_short=daytrade_short,
             account=self.api.stock_account,
             order_lot=plan.session_param,
             custom_field="FiNlAB",

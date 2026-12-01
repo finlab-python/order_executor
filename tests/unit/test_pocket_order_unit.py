@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from finlab_online.core.enums import Action
+from finlab_online.core.enums import Action, OrderCondition
 
 from ..utils.mock_helpers import patch_utc_host_clock
 
@@ -62,6 +62,23 @@ def test_pocket_market_order_is_limit_order_outside_common_session(
 
     [order] = account.api.placed_orders
     assert (order.price_type, order.price) == (price_type, 638.0)
+
+
+@pytest.mark.parametrize(
+    "order_cond, daytrade_short",
+    [(OrderCondition.DAY_TRADING_SHORT, True), (OrderCondition.CASH, False)],
+)
+def test_pocket_day_trading_short_sends_daytrade_short(
+    monkeypatch: pytest.MonkeyPatch,
+    order_cond: OrderCondition,
+    daytrade_short: bool,
+) -> None:
+    account = _make_account(monkeypatch, (2, 0, 0))
+
+    account.create_order(Action.SELL, "2330", 1, price=580, order_cond=order_cond)
+
+    [order] = account.api.placed_orders
+    assert (order.order_cond, order.daytrade_short) == ("Cash", daytrade_short)
 
 
 @pytest.mark.parametrize(
