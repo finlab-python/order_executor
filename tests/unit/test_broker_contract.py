@@ -742,22 +742,45 @@ def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
     elif name == "pocket":
         # 口袋刪單被拒時不拋錯，回傳狀態沒變的原委託
         _arm_pocket_trade(account, "Cancelled" if accepted else None)
-    elif not accepted:
-        broker.reprice["odd_lot_failed_status" if name == "sinopac" else "odd_lot"]()
+    elif name == "taishin":
+        stock = account.sdk.stock
+        stock.get_order_results = lambda _: [_record(org_qty=1000)]
+        if not accepted:
+            # taishin_sdk 的 modify_volume 只回委託時間，刪單失敗只會拋錯
+            stock.modify_volume = _reject
+    elif name == "kgi":
+        broker.reprice["board_lot"]()  # 只有改價被拒
+        if not accepted:
+            account.api.Order.cancel_order = lambda *_: None  # 刪單沒有回確認
+    elif name == "yuanta":
+        api = account.api
+        broker.reprice["board_lot"]()
+        api.reject = not accepted
+        stores = NS(StkStoreList=_List([]))  # 不留庫存，只看補單
+        api.GetStoreSummary = lambda _: api._reply("GetStoreSummary", stores)
+    elif name == "sinopac":
+        if not accepted:
+            broker.reprice["odd_lot_failed_status"]()
+    elif name == "fugle":
+        if not accepted:
+            broker.reprice["odd_lot"]()
+    else:
+        pytest.fail(f"{name} 還沒有刪單成功／被拒的備法，請補在 _arm_cancel")
 
 
+@pytest.mark.usefixtures("no_sleep")
 @pytest.mark.parametrize("accepted", [True, False])
 @pytest.mark.parametrize("status", [OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED])
 @pytest.mark.parametrize("action", [Action.BUY, Action.SELL])
-@pytest.mark.parametrize(
-    "name", ["schwab", "sinopac", "fugle", "binance", "fubon", "pocket"]
-)
+@pytest.mark.parametrize("name", REAL_BROKERS)
 def test_rejected_cancel_stops_sync_before_placing(
     monkeypatch: Any, name: str, action: Action, status: OrderStatus, accepted: bool
 ) -> None:
     """舊單刪不掉還有效時，再補單會重複委託（order_executor#79）"""
     broker = BROKERS[name](monkeypatch)
     account = broker.account
+    if name in TW_BROKERS:
+        _freeze(monkeypatch, broker, (10, 0, 0))
     _arm_cancel(broker, name, accepted)
     native = account.get_orders
     account.get_orders = lambda: {
