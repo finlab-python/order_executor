@@ -159,7 +159,7 @@ def test_update_portfolio_state_wires_calls_and_auto_smooth_transition() -> None
         force_override_difference=True,
     )
     mock_asset_value.assert_called_once_with(
-        data["position"], {"alpha": allocation}, ["alpha"], margin_loan_ratio=0.0
+        data["position"], {"alpha": allocation}, ["alpha"]
     )
     mock_funds.assert_called_once_with(5000, 1200.0, 0.5, 0.1)
     mock_rebuild.assert_called_once_with(
@@ -178,42 +178,3 @@ def test_update_portfolio_state_wires_calls_and_auto_smooth_transition() -> None
         old_positions={"alpha": {"weight": 1.0, "position": []}},
         now=ANY,
     )
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "expected_ratio"),
-    [
-        ({"leverage": 2.0}, 0.6),
-        ({"leverage": 2.5, "margin_ratio": 0.5}, 0.5),
-        ({"leverage": 1.0, "margin_ratio": 0.5}, 0.0),
-        ({"margin_trading": True}, 0.0),
-    ],
-)
-def test_update_portfolio_state_excludes_retained_margin_loans_only_with_leverage(
-    kwargs: dict[str, object], expected_ratio: float
-) -> None:
-    with (
-        patch(
-            "finlab_online.portfolio.sync_update.normalize_portfolio_input",
-            return_value={},
-        ),
-        patch(
-            "finlab_online.portfolio.sync_update.identify_updated_strategies",
-            return_value=[],
-        ),
-        patch(
-            "finlab_online.portfolio.sync_update.compute_existing_asset_value",
-            return_value=0.0,
-        ) as mock_asset_value,
-        patch("finlab_online.portfolio.sync_update._rebuild_updated_positions"),
-        patch("finlab_online.portfolio.sync_update.apply_stop_triggers"),
-    ):
-        update_portfolio_state(
-            {"position": {}, "history": {}, "config": {}},
-            portfolio=object(),
-            start_with_empty=True,
-            total_balance=1000,
-            **kwargs,
-        )
-
-    assert mock_asset_value.call_args.kwargs == {"margin_loan_ratio": expected_ratio}

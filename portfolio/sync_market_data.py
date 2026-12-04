@@ -6,19 +6,16 @@ import logging
 import math
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    import pandas as pd
     from finlab.portfolio.portfolio import PositionScheduler
     from finlab.schemas import PositionEntryDict, StrategyPositionDataDict
 
 from finlab.compat import resolve_position_entry_symbol
 from finlab.markets import get_market_by_name
 from finlab.markets.tw import TWMarket
-
-from ..core.enums import OrderCondition
 
 logger = logging.getLogger(__name__)
 
@@ -59,16 +56,7 @@ def compute_existing_asset_value(
     position_data: Mapping[str, StrategyPositionDataDict],
     portfolio: Mapping[str, PositionScheduler],
     updated_strategies: list[str],
-    *,
-    margin_loan_ratio: float = 0.0,
 ) -> float:
-    """Value the sleeves that are not rebuilt in this update.
-
-    ``margin_loan_ratio`` is the borrowed share of each margin-trading lot;
-    when positive, those loans are excluded so only own capital is counted.
-    A loan keeps the principal borrowed when the sleeve was built, so it is
-    priced at that day's close (today's for records without the timestamp).
-    """
     asset_value = 0.0
 
     for sid, info in position_data.items():
@@ -87,26 +75,10 @@ def compute_existing_asset_value(
             sid_market = TWMarket()
 
         sid_lot = sid_market.get_odd_lot()
-        close = sid_market.get_price("close", adj=False).ffill()
-        sid_price = close.iloc[-1]
+        sid_price = sid_market.get_price("close", adj=False).ffill().iloc[-1]
         asset_value += calc_position_value(
             info["position"], lot=sid_lot, price=sid_price
         )
-        if margin_loan_ratio:
-            built_at = info.get("last_market_timestamp")
-            loan_price = (
-                close.loc[: pd.Timestamp(built_at).tz_localize(None)].iloc[-1]
-                if built_at
-                else sid_price
-            )
-            margin_legs = [
-                p
-                for p in info["position"]
-                if p["order_condition"] == OrderCondition.MARGIN_TRADING
-            ]
-            asset_value -= margin_loan_ratio * calc_position_value(
-                margin_legs, lot=sid_lot, price=loan_price
-            )
 
     return asset_value
 
