@@ -317,17 +317,10 @@ def update_portfolio_state(
         force_override_difference=force_override_difference,
     )
 
-    # With leverage > 1 a sleeve's fund is its own capital, so the margin
-    # loans of the retained sleeves must not take up total_balance; 0.6 is
-    # Position.from_weight's default margin_ratio.
-    margin_loan_ratio = (
-        kwargs.get("margin_ratio", 0.6) if kwargs.get("leverage", 1.0) > 1.0 else 0.0
-    )
     asset_value = compute_existing_asset_value(
         retained_position,
         execution_map,
         updated_strategies,
-        margin_loan_ratio=margin_loan_ratio,
     )
     total_update_weight = _total_update_weight(execution_map, updated_strategies)
 
