@@ -4,6 +4,7 @@ import datetime
 import importlib.util
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from enum import Enum as _Enum
@@ -135,6 +136,69 @@ class Stock:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class TWSessionPrices:
+    """委託會進的那一盤的參考價與漲跌停
+
+    Attributes:
+        reference (float | None): 那一盤的參考價
+        limit_up (float): 漲停價
+        limit_down (float): 跌停價
+        opened (bool): 那一盤已經開盤，券商報價的成交價就是那一盤的價格
+    """
+
+    reference: float | None
+    limit_up: float
+    limit_down: float
+    opened: bool
+
+    def base(self, last: Number) -> Number:
+        """限價基準：那一盤開盤後用最近成交價，還沒開盤（開盤前、收盤後下隔天的單）用參考價"""
+        usable = to_optional_float(last) is not None and last > 0
+        if self.reference is None or (self.opened and usable):
+            return last
+        return self.reference
+
+    def clamp(self, price: Number) -> Number:
+        return min(max(price, self.limit_down), self.limit_up)
+
+
+def tw_session_prices(
+    stock_id: str,
+    info: Mapping[str, Any],
+    last_price: Callable[[], Any],
+    now: datetime.datetime,
+) -> TWSessionPrices:
+    """委託會進的那一盤的參考價與漲跌停；台股的市價、芭樂價與限價基準都只從這裡取
+
+    info 是 reference_price 的一列，last_price 回傳券商報價的最近成交價，表還沒換到那一盤時才查。
+    14:30 後的委託是下一個交易日的預約單，表上的上櫃列 18:09、上市列隔天 08:09 才換日。
+    表上還是之前的交易日時，以最近成交價當那一盤的參考價，照表上的漲跌幅重算；
+    表上的漲跌停不是參考價 ±10%／20%（權證、無漲跌幅限制），或查不到成交價時，照用表上的。
+    """
+    ref = to_optional_float(info.get("收盤價"))
+    up, dn = float(info["漲停價"]), float(info["跌停價"])
+    applies = info.get("適用交易日")
+    now = now.astimezone(TWMarket.tzinfo())
+    if pd.isna(applies):
+        return TWSessionPrices(ref, up, dn, True)
+    applies, current = pd.Timestamp(applies).date(), now.time()
+    if applies > now.date() or (
+        applies == now.date() and current < datetime.time(14, 30)
+    ):
+        opened = applies == now.date() and current >= datetime.time(9, 0)
+        return TWSessionPrices(ref, up, dn, opened)
+    last = to_optional_float(last_price())
+    etf = stock_id.startswith("00")
+    pct = next(
+        (p for p in (0.1, 0.2) if ref and _tw_limit_prices(ref, p, etf) == (up, dn)),
+        None,
+    )
+    if pct and last:
+        up, dn = _tw_limit_prices(last, pct, etf)
+    return TWSessionPrices(last or ref, up, dn, False)
 
 
 class Account(ABC):
@@ -368,34 +432,24 @@ class TWStockAccount(Account):
         stock = self.get_stocks([stock_id]).get(stock_id)
         return to_optional_float(getattr(stock, "close", None)) or None
 
-    def _limit_prices(self, stock_id: str, info: dict[str, Any]) -> tuple[float, float]:
-        """委託會進的那個交易日的漲停、跌停價
-
-        14:30 後的委託是下一個交易日的預約單，reference_price 卻要到 18:09 才換成下一個交易日。
-        還沒換時，以今天收盤價當下一個交易日的參考價，照今天的漲跌幅重算。今天的漲跌停
-        不是參考價 ±10%／20%（權證、無漲跌幅限制），或查不到收盤價時，照用今天的。
-        """
-        up, dn = float(info["漲停價"]), float(info["跌停價"])
-        session = info.get("適用交易日")
-        now = datetime.datetime.now(TWMarket.tzinfo())
-        if (
-            pd.isna(session)
-            or now.time() < datetime.time(14, 30)
-            or session.date() > now.date()
-        ):
-            return up, dn
-        ref = to_optional_float(info.get("收盤價"))
-        etf = stock_id.startswith("00")
-        pct = next(
-            (
-                p
-                for p in (0.1, 0.2)
-                if ref and _tw_limit_prices(ref, p, etf) == (up, dn)
-            ),
-            None,
+    def _limit_order_price(
+        self, action: Action, stock_id: str, market_order: bool
+    ) -> float | None:
+        """市價單送委託那一盤的漲停（買）、跌停（賣），芭樂價相反；參考價表沒有這檔回傳 None"""
+        info = self.get_price_info().get(stock_id)
+        if not info:
+            logger.warning(
+                f"create_order: 參考價表沒有 {stock_id}，不送市價或芭樂價委託"
+            )
+            return None
+        prices = tw_session_prices(
+            stock_id,
+            info,
+            lambda: self._close_price(stock_id),
+            datetime.datetime.now(TWMarket.tzinfo()),
         )
-        close = self._close_price(stock_id) if pct else None
-        return (up, dn) if close is None else _tw_limit_prices(close, pct, etf)
+        buy_high = market_order == (action == Action.BUY)
+        return prices.limit_up if buy_high else prices.limit_down
 
     def _plan_order(
         self,

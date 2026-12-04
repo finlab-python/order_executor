@@ -440,6 +440,31 @@ class TestOrderExecutorUnit(MockTestCase, AccountTestMixin):
             [("6488", 90.0), ("6488", 90.0), ("2330", 100.0), ("2330", 100.0)],
         )
 
+    def test_execute_orders_before_open_uses_today_reference(self) -> None:
+        """除息日開盤前券商報價還是昨收：以今天參考價為基準，不被夾到漲停（order_executor#115）"""
+        self.mock_account.get_stocks.return_value = {"2330": Mock(close=100.0)}
+        self.mock_account.get_price_info = Mock(
+            return_value={
+                "2330": {
+                    "收盤價": 90.0,
+                    "漲停價": 99.0,
+                    "跌停價": 81.0,
+                    "適用交易日": pd.Timestamp("2026-10-21"),
+                }
+            }
+        )
+        orders = [
+            {"stock_id": "2330", "quantity": qty, "order_condition": OrderCondition.CASH}
+            for qty in (1, -1)
+        ]
+        with patch("finlab_online.order_executor.datetime") as mock_dt:
+            mock_dt.datetime.now.return_value = pd.Timestamp(
+                "2026-10-21 08:45", tz="Asia/Taipei"
+            )
+            OrderExecutor(Position({}), self.mock_account).execute_orders(orders)
+        calls = self.mock_account.create_order.call_args_list
+        self.assertEqual([c.kwargs["price"] for c in calls], [90.0, 90.0])
+
     def test_execute_orders_float_error_not_split_into_1000_odd_lot(self) -> None:
         """張數有浮點誤差時，不拆出 1000 股的零股單"""
         orders = [

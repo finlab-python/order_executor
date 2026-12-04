@@ -289,22 +289,21 @@ class YuantaAccount(TWStockAccount):
             return None
         ap_code = plan.session_param
 
-        # 一律送限價，漲跌停與收盤價從報價表取，不用漲跌停旗標
+        # 一律送限價，不用漲跌停旗標
         if plan.session is TWSession.FIXING:
             order_price = plan.fixing_price
-        elif price is not None and not (market_order or best_price_limit):
+        elif market_order or best_price_limit:
+            order_price = self._limit_order_price(action, stock_id, market_order)
+            if order_price is None:
+                return None
+        elif price is not None:
             order_price = price
         else:
             quote = self._quotes([stock_id]).get(stock_id)
             if quote is None:
                 logger.warning(f"create_order: 查不到 {stock_id} 的報價，不送單")
                 return None
-            if market_order:
-                order_price = quote.UpStopPrice if is_buy else quote.DownStopPrice
-            elif best_price_limit:
-                order_price = quote.DownStopPrice if is_buy else quote.UpStopPrice
-            else:
-                order_price = self._last_price(quote)
+            order_price = self._last_price(quote)
 
         order_no, error = self._send_order(
             _NEW,

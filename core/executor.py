@@ -15,6 +15,7 @@ import requests
 from finlab import data
 from finlab.compat import is_typed_strict_mode, resolve_position_entry_symbol
 from finlab.markets.tw import TWMarket
+from .account import TWSessionPrices, tw_session_prices
 from .enums import *
 from .position import Position
 
@@ -375,7 +376,7 @@ class OrderExecutor:
             pinfo = self.account.get_price_info()
 
         market = self.account.get_market() if extra_bid_pct != 0 else None
-        today = datetime.datetime.now(TWMarket.tzinfo()).date()
+        now = datetime.datetime.now(TWMarket.tzinfo())
 
         executed_orders: list[dict[str, Any]] = []
         # make orders
@@ -403,17 +404,9 @@ class OrderExecutor:
                 else (stock.bid_price if action == Action.BUY else stock.ask_price)
             )
 
-            # 收盤後有些列已是之後交易日的參考價（除權息、減資時不等於今天收盤價），以它為基準
-            info = pinfo.get(sid) if pinfo else None
-            applies = info.get("適用交易日") if info else None
-            ref = info.get("收盤價") if info else None
-            if (
-                pd.notna(applies)
-                and pd.notna(ref)
-                and pd.Timestamp(applies).date() > today
-                and ref != price
-            ):
-                price = float(ref)
+            prices = self._session_prices(sid, price, pinfo, now)
+            if prices:
+                price = prices.base(price)
 
             if extra_bid_pct != 0:
                 price = calculate_price_with_extra_bid(
@@ -423,13 +416,8 @@ class OrderExecutor:
                     sid,
                 )
 
-            if pinfo and sid in pinfo:
-                limitup = float(pinfo[sid]["漲停價"])
-                limitdn = float(pinfo[sid]["跌停價"])
-                price = max(price, limitdn)
-                price = min(price, limitup)
-            else:
-                logger.warning("No price info for stock %s", sid)
+            if prices:
+                price = prices.clamp(price)
 
             if isinstance(price, Decimal):
                 price = format(price, "f")
@@ -585,6 +573,7 @@ class OrderExecutor:
             pinfo = self.account.get_price_info()
 
         market = self.account.get_market() if extra_bid_pct != 0 else None
+        now = datetime.datetime.now(TWMarket.tzinfo())
 
         for i, o in orders.items():
             if o.status in (OrderStatus.NEW, OrderStatus.PARTIALLY_FILLED):
@@ -596,6 +585,9 @@ class OrderExecutor:
 
                 sid = self._order_symbol(o)
                 price = stocks[sid].close
+                prices = self._session_prices(sid, price, pinfo, now)
+                if prices:
+                    price = prices.base(price)
                 price = calculate_price_with_extra_bid(
                     price,
                     extra_bid_pct if o.action == Action.BUY else -extra_bid_pct,
@@ -603,19 +595,25 @@ class OrderExecutor:
                     sid,
                 )
 
-                if pinfo and sid in pinfo:
-                    up_limit = float(pinfo[sid]["漲停價"])
-                    dn_limit = float(pinfo[sid]["跌停價"])
-                    price = max(price, dn_limit)
-                    price = min(price, up_limit)
-                else:
-                    logger.warning("No price info for stock %s", sid)
+                if prices:
+                    price = prices.clamp(price)
 
                 # 追價與漲跌停夾價算完才比，原價等於報價時仍照 extra_bid_pct 改價
                 if o.price == price:
                     continue
 
                 self.account.update_order(i, price=price)
+
+    @staticmethod
+    def _session_prices(
+        sid: str, last: Any, pinfo: dict[str, Any] | None, now: datetime.datetime
+    ) -> TWSessionPrices | None:
+        """委託會進的那一盤的參考價與漲跌停；沒有參考價表的列時回傳 None，不夾價"""
+        info = pinfo.get(sid) if pinfo else None
+        if not info:
+            logger.warning("No price info for stock %s", sid)
+            return None
+        return tw_session_prices(sid, info, lambda: last, now)
 
     def get_order_info(self) -> list[dict[str, Any]]:
 

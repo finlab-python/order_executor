@@ -641,6 +641,39 @@ def test_after_hours_odd_lot_is_never_a_market_order(
     assert not tw_broker.is_market(order)
 
 
+TODAY, NEXT_DAY = pd.Timestamp("2026-10-21"), pd.Timestamp("2026-10-22")
+# 台北時間、券商報價的成交價、reference_price 的列（參考價、漲停、跌停、適用交易日）、那一盤的跌停與漲停
+SESSION_CASES = {
+    "ex_dividend_before_open": ((8, 45, 0), 100.0, (90.0, 99.0, 81.0, TODAY), (81.0, 99.0)),
+    "limit_up_after_close": ((14, 35, 0), 110.0, (100.0, 110.0, 90.0, TODAY), (99.0, 121.0)),
+    "otc_switched_evening": ((18, 30, 0), 110.0, (110.0, 121.0, 99.0, NEXT_DAY), (99.0, 121.0)),
+}  # fmt: skip
+
+
+@pytest.mark.usefixtures("no_sleep")
+@pytest.mark.parametrize("market_order", [True, False])
+@pytest.mark.parametrize("action", [Action.BUY, Action.SELL])
+@pytest.mark.parametrize("case", SESSION_CASES)
+@pytest.mark.parametrize("name", [name for name in REAL_BROKERS if name in TW_BROKERS])
+def test_limit_orders_use_limits_of_the_session_they_enter(
+    monkeypatch: Any, name: str, case: str, action: Action, market_order: bool
+) -> None:
+    """市價單與芭樂價送委託那一盤的漲跌停；沒從 tw_session_prices 取的券商直接失敗（order_executor#115）"""
+    broker = BROKERS[name](monkeypatch)
+    taipei, last, (ref, up, dn, applies), (low, high) = SESSION_CASES[case]
+    _freeze(monkeypatch, broker, taipei)
+    row = {"收盤價": ref, "漲停價": up, "跌停價": dn, "適用交易日": applies}
+    broker.account.get_price_info = lambda *_: {"2330": row}
+    broker.account.get_stocks = lambda ids: {
+        i: Stock(i, *(last,) * 5, 1, last, 1) for i in ids
+    }
+    kwargs = {"market_order": True} if market_order else {"best_price_limit": True}
+    broker.account.create_order(action, "2330", 1, price=last, **kwargs)
+    [order] = broker.placed()
+    buy_high = market_order == (action == Action.BUY)
+    assert broker.price_of(order) == (high if buy_high else low)
+
+
 @pytest.mark.parametrize("name", REAL_BROKERS)
 @pytest.mark.parametrize(
     "kwargs",

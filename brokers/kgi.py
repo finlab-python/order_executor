@@ -145,10 +145,10 @@ class KGIAccount(TWStockAccount):
         market_order: bool = False,
         best_price_limit: bool = False,
     ) -> str | None:
-        is_buy = side == kgi.Action.Buy
+        action = Action.BUY if side == kgi.Action.Buy else Action.SELL
         # 盤別不用 SDK 以分鐘比對的自動判斷（14:00 整會送成整股盤中）
         plan = self._plan_order(
-            Action.BUY if is_buy else Action.SELL,
+            action,
             stock_id,
             price,
             odd_lot=odd_lot,
@@ -159,22 +159,21 @@ class KGIAccount(TWStockAccount):
             return None
         lot = plan.session_param
 
-        # 一律送數字限價，漲跌停價與成交價從快照取，不用 SDK 的漲跌停旗標
+        # 一律送數字限價，不用 SDK 的漲跌停旗標
         if plan.session is TWSession.FIXING:
             order_price = plan.fixing_price
-        elif price is not None and not (market_order or best_price_limit):
+        elif market_order or best_price_limit:
+            order_price = self._limit_order_price(action, stock_id, market_order)
+            if order_price is None:
+                return None
+        elif price is not None:
             order_price = price
         else:
             snapshot = self._snapshots([stock_id]).get(stock_id)
             if snapshot is None:
                 logger.warning(f"create_order: 查不到 {stock_id} 的報價，不送單")
                 return None
-            if market_order:
-                order_price = snapshot.limit_up if is_buy else snapshot.limit_down
-            elif best_price_limit:
-                order_price = snapshot.limit_down if is_buy else snapshot.limit_up
-            else:
-                order_price = self._last_price(snapshot)
+            order_price = self._last_price(snapshot)
 
         trade = self.api.Order.create_order(
             action=side,

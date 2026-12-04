@@ -542,11 +542,7 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         if plan.session is TWSession.FIXING:
             price = plan.fixing_price
         elif market_order or best_price_limit:
-            limitup, limitdn = self._limit_prices(stock_id, pinfo[stock_id])
-            if market_order:
-                price = limitup if action == Action.BUY else limitdn
-            else:
-                price = limitdn if action == Action.BUY else limitup
+            price = self._limit_order_price(action, stock_id, market_order)
 
         elif price is None:
             price = self.api.snapshots([contract])[0].close

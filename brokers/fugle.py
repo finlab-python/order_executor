@@ -404,19 +404,12 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
             price = plan.fixing_price
             price_flag = PriceFlag.Limit
 
-        elif market_order:
-            price = None
-            if action == Action.BUY:
-                price_flag = PriceFlag.LimitUp
-            elif action == Action.SELL:
-                price_flag = PriceFlag.LimitDown
-
-        elif best_price_limit:
-            price = None
-            if action == Action.BUY:
-                price_flag = PriceFlag.LimitDown
-            elif action == Action.SELL:
-                price_flag = PriceFlag.LimitUp
+        elif market_order or best_price_limit:
+            # 漲跌停旗標指的是哪一盤文件沒寫，收盤後的預約單可能用到今天的，改送那一盤的數字
+            price = self._limit_order_price(action, stock_id, market_order)
+            if price is None:
+                return None
+            price_flag = PriceFlag.Limit
 
         order_cond = {
             OrderCondition.CASH: Trade.Cash,
@@ -585,12 +578,9 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                 json_response = res.json()
                 ret[s] = to_finlab_stock(json_response)
 
-                # 今天還沒成交時用今日參考價（除權息日不等於昨收），沒有才退回昨收
+                # 今天還沒成交時用今日參考價（除權息日不等於昨收）；沒有參考價時，下單由參考價表補
                 if math.isnan(ret[s].close):
-                    ret[s].close = (
-                        json_response.get("referencePrice")
-                        or json_response["previousClose"]
-                    )
+                    ret[s].close = json_response.get("referencePrice") or ret[s].close
 
             except Exception as e:
                 logging.warning(f"Fugle API: cannot get stock {s}")

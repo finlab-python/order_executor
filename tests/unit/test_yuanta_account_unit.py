@@ -187,6 +187,7 @@ def make_account(monkeypatch: pytest.MonkeyPatch):
         acc._init_state()
         acc._sdk, acc._List = _fake_sdk(None), _List
         acc.api = _FakeSpark(acc)
+        acc.get_price_info = lambda: {"2330": {"漲停價": 616.0, "跌停價": 504.0}}
         return acc, module
 
     return make

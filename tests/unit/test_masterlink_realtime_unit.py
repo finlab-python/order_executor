@@ -731,7 +731,7 @@ def test_masterlink_reprice_by_replace_raises_on_failure(
 @pytest.mark.parametrize(
     "kwargs, placed",
     [
-        ({"best_price_limit": True}, [("Odd", "LimitDown")]),
+        ({"best_price_limit": True}, [("Odd", "Limit")]),
         ({"extra_bid_pct": -0.05}, [("Odd", "Limit")]),
         ({}, [("Odd", "Limit"), ("Fixing", "Reference")]),
     ],
