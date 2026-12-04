@@ -406,11 +406,13 @@ class TWOrderPlan:
         session (TWSession): 委託時段
         session_param (Any): adapter 宣告的該時段 SDK 參數
         fixing_price (float | None): 定盤要送出的收盤價；其他時段、或用參考價旗標的券商是 None
+        limit_price (float | None): 市價單與芭樂價要送出的那一盤漲跌停；其他委託是 None
     """
 
     session: TWSession
     session_param: Any
     fixing_price: float | None = None
+    limit_price: float | None = None
 
 
 class TWStockAccount(Account):
@@ -433,7 +435,11 @@ class TWStockAccount(Account):
         return to_optional_float(getattr(stock, "close", None)) or None
 
     def _limit_order_price(
-        self, action: Action, stock_id: str, market_order: bool
+        self,
+        action: Action,
+        stock_id: str,
+        market_order: bool,
+        now: datetime.datetime,
     ) -> float | None:
         """市價單送委託那一盤的漲停（買）、跌停（賣），芭樂價相反；參考價表沒有這檔回傳 None"""
         info = self.get_price_info().get(stock_id)
@@ -443,10 +449,7 @@ class TWStockAccount(Account):
             )
             return None
         prices = tw_session_prices(
-            stock_id,
-            info,
-            lambda: self._close_price(stock_id),
-            datetime.datetime.now(TWMarket.tzinfo()),
+            stock_id, info, lambda: self._close_price(stock_id), now
         )
         buy_high = market_order == (action == Action.BUY)
         return prices.limit_up if buy_high else prices.limit_down
@@ -461,15 +464,23 @@ class TWStockAccount(Account):
         market_order: bool,
         best_price_limit: bool,
     ) -> TWOrderPlan | None:
-        """決定委託時段與定盤價；回傳 None 表示這筆不送、也不報錯
+        """決定委託時段、定盤價與市價單、芭樂價的漲跌停；回傳 None 表示這筆不送、也不報錯
 
         定盤只以收盤價成交：芭樂價、比收盤價差的限價不會照原意成交，不送也不中斷，
         呼叫端可能已先撤單，後面的單要照常下。
         """
-        session = tw_session(odd_lot, datetime.datetime.now(TWMarket.tzinfo()))
+        now = datetime.datetime.now(TWMarket.tzinfo())
+        session = tw_session(odd_lot, now)
         session_param = self.session_params()[session]
         if session is not TWSession.FIXING:
-            return TWOrderPlan(session, session_param)
+            limit_price = None
+            if market_order or best_price_limit:
+                limit_price = self._limit_order_price(
+                    action, stock_id, market_order, now
+                )
+                if limit_price is None:
+                    return None
+            return TWOrderPlan(session, session_param, limit_price=limit_price)
         if best_price_limit:
             logger.warning(f"create_order: 定盤時段不送 {stock_id} 的芭樂價委託")
             return None

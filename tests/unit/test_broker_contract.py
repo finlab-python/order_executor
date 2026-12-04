@@ -395,11 +395,15 @@ class _SdkOnlyAccount(TWStockAccount):
         )  # fmt: skip
         if plan is None:
             return None
-        self.sent.append({"lot": plan.session_param, "price": plan.fixing_price})
+        price = plan.fixing_price or plan.limit_price
+        self.sent.append({"lot": plan.session_param, "price": price})
         return "sdk-order"
 
     def get_stocks(self, stock_ids: list[str]) -> dict[str, Stock]:
         return {s: Stock(s, 0, 0, 0, CLOSE, 0, 0, 0, 0) for s in stock_ids}
+
+    def get_price_info(self) -> dict[str, dict[str, Any]]:
+        return {"2330": {"漲停價": LIMIT_UP, "跌停價": LIMIT_DOWN}}
 
     def update_order(self, order_id: str, price: float | None = None, quantity: float | None = None) -> None: ...  # fmt: skip
     def cancel_order(self, order_id: str) -> None: ...
@@ -654,7 +658,7 @@ SESSION_CASES = {
 @pytest.mark.parametrize("market_order", [True, False])
 @pytest.mark.parametrize("action", [Action.BUY, Action.SELL])
 @pytest.mark.parametrize("case", SESSION_CASES)
-@pytest.mark.parametrize("name", [name for name in REAL_BROKERS if name in TW_BROKERS])
+@pytest.mark.parametrize("name", TW_BROKERS)
 def test_limit_orders_use_limits_of_the_session_they_enter(
     monkeypatch: Any, name: str, case: str, action: Action, market_order: bool
 ) -> None:

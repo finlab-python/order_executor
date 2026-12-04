@@ -145,10 +145,9 @@ class KGIAccount(TWStockAccount):
         market_order: bool = False,
         best_price_limit: bool = False,
     ) -> str | None:
-        action = Action.BUY if side == kgi.Action.Buy else Action.SELL
         # 盤別不用 SDK 以分鐘比對的自動判斷（14:00 整會送成整股盤中）
         plan = self._plan_order(
-            action,
+            Action.BUY if side == kgi.Action.Buy else Action.SELL,
             stock_id,
             price,
             odd_lot=odd_lot,
@@ -162,10 +161,8 @@ class KGIAccount(TWStockAccount):
         # 一律送數字限價，不用 SDK 的漲跌停旗標
         if plan.session is TWSession.FIXING:
             order_price = plan.fixing_price
-        elif market_order or best_price_limit:
-            order_price = self._limit_order_price(action, stock_id, market_order)
-            if order_price is None:
-                return None
+        elif plan.limit_price is not None:
+            order_price = plan.limit_price
         elif price is not None:
             order_price = price
         else:

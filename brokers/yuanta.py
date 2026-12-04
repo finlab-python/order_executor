@@ -276,7 +276,6 @@ class YuantaAccount(TWStockAccount):
         market_order: bool = False,
         best_price_limit: bool = False,
     ) -> str | None:
-        is_buy = action == Action.BUY
         plan = self._plan_order(
             action,
             stock_id,
@@ -292,10 +291,8 @@ class YuantaAccount(TWStockAccount):
         # 一律送限價，不用漲跌停旗標
         if plan.session is TWSession.FIXING:
             order_price = plan.fixing_price
-        elif market_order or best_price_limit:
-            order_price = self._limit_order_price(action, stock_id, market_order)
-            if order_price is None:
-                return None
+        elif plan.limit_price is not None:
+            order_price = plan.limit_price
         elif price is not None:
             order_price = price
         else:
@@ -308,7 +305,7 @@ class YuantaAccount(TWStockAccount):
         order_no, error = self._send_order(
             _NEW,
             stock_id,
-            "B" if is_buy else "S",
+            "B" if action == Action.BUY else "S",
             qty,
             order_price,
             ap_code,
