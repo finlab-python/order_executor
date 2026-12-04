@@ -103,10 +103,6 @@ class PocketAccount(TWStockAccount):
             logging.warning(f"stock {stock_id} not in price info")
             return None
 
-        limitup = float(pinfo[stock_id]["漲停價"])
-        limitdn = float(pinfo[stock_id]["跌停價"])
-        float(pinfo[stock_id]["收盤價"])
-
         if quantity <= 0:
             raise Exception(f"quantity must be positive, got {quantity}")
 
@@ -123,17 +119,8 @@ class PocketAccount(TWStockAccount):
 
         if plan.session is TWSession.FIXING:
             price = plan.fixing_price
-        elif market_order:
-            if action == Action.BUY:
-                price = limitup
-            elif action == Action.SELL:
-                price = limitdn
-
-        elif best_price_limit:
-            if action == Action.BUY:
-                price = limitdn
-            elif action == Action.SELL:
-                price = limitup
+        elif plan.limit_price is not None:
+            price = plan.limit_price
 
         elif price is None:
             price = self.api.snapshots([contract])[0].close

@@ -809,24 +809,13 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
 
         # 確定價格類型
         price_type = PriceType.Limit
-        if market_order:
-            price = None
-            if action == Action.BUY:
-                price_type = PriceType.LimitUp
-            elif action == Action.SELL:
-                price_type = PriceType.LimitDown
-
-        if best_price_limit:
-            price = None
-            if action == Action.BUY:
-                price_type = PriceType.LimitDown
-            elif action == Action.SELL:
-                price_type = PriceType.LimitUp
-
         # 定盤處理：盤後定價只接受參考價，一律以收盤價成交
         if plan.session is TWSession.FIXING:
             price = None
             price_type = PriceType.Reference
+        elif plan.limit_price is not None:
+            # 漲跌停旗標指的是哪一盤文件沒寫，收盤後的預約單可能用到今天的，改送那一盤的數字
+            price = plan.limit_price
 
         # 確定交易條件
         order_type = OrderType.Stock  # 默認為現股交易

@@ -1244,18 +1244,9 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
             # 盤後定價只接受參考價（定盤價）委託，以收盤價成交
             price = None
             price_type = PriceType.Reference
-        elif best_price_limit:
-            price = None
-            if action == Action.BUY:
-                price_type = PriceType.LimitDown
-            elif action == Action.SELL:
-                price_type = PriceType.LimitUp
-        elif market_order:
-            price = None
-            if action == Action.BUY:
-                price_type = PriceType.LimitUp
-            elif action == Action.SELL:
-                price_type = PriceType.LimitDown
+        elif plan.limit_price is not None:
+            # 漲跌停旗標指的是哪一盤文件沒寫，收盤後的預約單可能用到今天的，改送那一盤的數字
+            price = plan.limit_price
 
         # 確定交易條件
         order_type = OrderType.Stock  # 預設為現股交易

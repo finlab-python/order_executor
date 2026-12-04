@@ -96,6 +96,7 @@ def make(monkeypatch):
                 OrderReport=lambda: pd.DataFrame(order.reports, columns=columns)
             ),
         )
+        acc.get_price_info = lambda: {"2330": {"漲停價": 616.0, "跌停價": 504.0}}
         return acc
 
     return make

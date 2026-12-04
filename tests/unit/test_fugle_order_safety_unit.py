@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import importlib
+import math
 import sys
 import types
 from typing import Any
@@ -66,7 +67,7 @@ def test_get_position_quantity_by_trade(monkeypatch: Any, row: dict, expected: f
     "quote, expected",
     [
         ({"referencePrice": 90.0, "previousClose": 100.0}, 90.0),  # 開盤前、今天除息 10 元
-        ({"previousClose": 100.0}, 100.0),  # 沒有參考價才退回昨收
+        ({"previousClose": 100.0}, math.nan),  # 沒有參考價不退回昨收，下單由參考價表補
         ({"lastTrade": {}, "closePrice": 95.0, "highPrice": 95.0, "lowPrice": 95.0,
           "openPrice": 95.0, "referencePrice": 90.0, "previousClose": 100.0}, 95.0),
     ],
@@ -79,7 +80,8 @@ def test_get_stocks_without_trade_uses_reference_price(
     account.market_api_key = "key"
     quote = {"symbol": "2330", **quote}
     monkeypatch.setattr(fugle.requests, "get", lambda *a, **k: types.SimpleNamespace(json=lambda: quote))
-    assert account.get_stocks(["2330"])["2330"].close == expected
+    close = account.get_stocks(["2330"])["2330"].close
+    assert close == pytest.approx(expected, nan_ok=True)
 
 
 def test_create_order_day_trading_long_sends_cash_trade(monkeypatch: Any) -> None:
