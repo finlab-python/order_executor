@@ -32,12 +32,15 @@ class _Api:
             _trade("tw-1", NS(**{**vars(INTL), "account_type": "S"})),
         ]
         self.contracts = NS(get=lambda code, region: NS(code=code))
-        self.accept_cancel = True
+        self.cancel_status: str | None = "Cancelled"  # None：券商沒回報
 
     def update_status(self, account: Any = None, trade: Any = None) -> None: ...
     def list_trades(self) -> list[NS]: return self.trades  # fmt: skip
+
     def list_positions(self, account: Any) -> list[NS]: return [NS(code="AAPL", quantity=Decimal("2.5"))]  # fmt: skip
+
     def account_balance(self, account: Any, currency: str) -> NS: return NS(balance=100)  # fmt: skip
+
     def settlements(self, account: Any) -> list[NS]: return [NS(net_amount=Decimal("-9554.64"), currency="USD")]  # fmt: skip
 
     def place_order(self, contract: Any, order: Any) -> NS:
@@ -45,9 +48,9 @@ class _Api:
         return NS(status=NS(id="us-new"))
 
     def cancel_order(self, trade: Any) -> None:
-        if self.accept_cancel:
-            s = trade.status
-            s.status = "Cancelled"
+        s = trade.status
+        s.status = self.cancel_status or s.status
+        if s.status == "Cancelled":
             s.cancel_quantity = trade.order.quantity - s.deal_quantity
 
 
@@ -101,3 +104,14 @@ def test_reprice_replaces_only_the_cancelled_shares(monkeypatch: Any) -> None:
         7,
         Decimal("181.00"),
     )
+
+
+@pytest.mark.parametrize("cancel_status", ["Failed", None])
+def test_rejected_or_unconfirmed_cancel_never_replaces(monkeypatch: Any, cancel_status: Any) -> None:  # fmt: skip
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    account = _account(monkeypatch)
+    account.api.cancel_status = cancel_status
+    with pytest.raises(RuntimeError):
+        account.cancel_order("us-1")
+    account.update_order("us-1", price=181)
+    assert account.api.placed == []

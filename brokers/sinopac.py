@@ -959,18 +959,19 @@ class SinopacUSAccount(Account):
         self._cancel(self.get_orders()[order_id].org_order)
 
     def _cancel(self, trade: Any) -> None:
-        """刪單後等券商確認沒有剩餘股數（約 10 秒）；被拒（例如剛下單就刪的 -2054）或沒確認就報錯"""
+        """刪單後等券商確認已刪或已全部成交（約 10 秒），否則報錯：被拒（例如剛下單就刪的 -2054）、
+        回報 Failed（刪單被拒，委託還在）或沒確認，委託都可能仍在市場上"""
         self.api.cancel_order(trade)
-        for _ in range(10):
-            if not _us_trade_open(trade):
+        for attempt in range(10):
+            if attempt:
+                time.sleep(1)
+                self.api.update_status(trade=trade)
+            if trade.status.status in ("Cancelled", "Filled"):
                 return
-            time.sleep(1)
-            self.api.update_status(trade=trade)
-        if _us_trade_open(trade):
-            raise RuntimeError(
-                f"永豐複委託刪單 {trade.status.id} 沒有確認，委託可能仍在市場上，"
-                f"請確認委託狀態（{trade.status.msg}）"
-            )
+        raise RuntimeError(
+            f"永豐複委託刪單 {trade.status.id} 沒有確認，委託可能仍在市場上，"
+            f"請確認委託狀態（{trade.status.msg}）"
+        )
 
     def get_orders(self) -> dict[str, Order]:
         """每次都向券商重抓：SDK 的委託快取台北 06:00 換日，重新連線後也不會自己補"""
@@ -1028,14 +1029,6 @@ class SinopacUSAccount(Account):
 
     def get_market(self) -> USMarket:
         return USMarket()
-
-
-def _us_trade_open(trade: Any) -> bool:
-    """美股委託還有沒成交、沒刪掉的股數"""
-    s = trade.status
-    if s.status in ("Cancelled", "Filled", "Failed"):
-        return False
-    return trade.order.quantity - (s.deal_quantity or 0) - (s.cancel_quantity or 0) > 0
 
 
 def _us_trade_to_order(trade: Any) -> Order:

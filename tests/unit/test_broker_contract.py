@@ -380,12 +380,12 @@ def _sinopac_us(monkeypatch: Any) -> Broker:
     account = _sinopac_us_account(monkeypatch)
     api = account.api
 
-    def cancel_unconfirmed() -> str:
-        api.accept_cancel = False
+    def cancel_rejected() -> str:
+        api.cancel_status = "Failed"
         return "us-1"
 
     return Broker(
-        account, lambda: api.placed, reprice={"cancel": cancel_unconfirmed}, target={"AAPL": 1},
+        account, lambda: api.placed, reprice={"cancel": cancel_rejected}, target={"AAPL": 1},
     )  # fmt: skip
 
 
@@ -819,7 +819,7 @@ def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
         stores = NS(StkStoreList=_List([]))  # 不留庫存，只看補單
         api.GetStoreSummary = lambda _: api._reply("GetStoreSummary", stores)
     elif name == "sinopac_us":
-        account.api.accept_cancel = accepted
+        account.api.cancel_status = "Cancelled" if accepted else "Failed"
     elif name == "sinopac":
         if not accepted:
             broker.reprice["odd_lot_failed_status"]()
