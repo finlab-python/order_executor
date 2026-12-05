@@ -844,7 +844,7 @@ class SinopacUSAccount(Account):
         account_id: str | None = None,
         simulation: bool = False,
     ) -> None:
-        """account_id：有多個複委託帳戶時指定用哪一個；simulation=True 連永豐模擬環境，不需要憑證"""
+        """account_id：有多個複委託帳戶時指定用哪一個；simulation=True 連永豐模擬環境（不需要憑證）"""
         intl = getattr(getattr(sj, "AccountType", None), "Intl", None)
         if intl is None:
             raise ImportError(
@@ -869,7 +869,8 @@ class SinopacUSAccount(Account):
                 "沒有就請先開立複委託並簽署 API，有多個請用 account_id 指定"
             )
         self.account = accounts[0]
-        if not simulation and not self.account.signed:
+        if not self.account.signed:
+            # 沒簽署時模擬環境下單會回 406，委託卻已送進模擬帳戶
             raise ValueError(
                 "永豐複委託帳戶還沒完成 API 簽署與模擬測試（signed=False），完成後才能查帳與下單"
             )
