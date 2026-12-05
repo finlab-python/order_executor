@@ -1040,10 +1040,11 @@ class SinopacUSAccount(Account):
 
 
 def _us_maybe_live(trade: Any) -> bool:
-    """刪改單被拒時委託也會標成 Failed：券商收過（有委託書號）又還有剩餘股數，就可能還在市場上"""
+    """刪改單被拒時委託也會標成 Failed：券商接受過股數又還有剩餘，就可能還在市場上。
+    被拒的新單（例如非交易時段的市價單）也有委託書號，但券商接受的股數（order_quantity）是 0"""
     s = trade.status
     left = trade.order.quantity - (s.deal_quantity or 0) - (s.cancel_quantity or 0)
-    return s.status == "Failed" and bool(trade.order.ordno) and left > 0
+    return s.status == "Failed" and (s.order_quantity or 0) > 0 and left > 0
 
 
 def _us_trade_to_order(trade: Any) -> Order:

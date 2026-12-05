@@ -18,9 +18,8 @@ INTL = NS(account_type="H", broker_id="9A95", account_id="0001", signed=True)
 def _trade(order_id: str, account: Any = INTL) -> NS:
     return NS(
         contract=NS(code="AAPL"),
-        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(10), account=account,
-                 ordno="A0001"),
-        status=NS(id=order_id, status="Submitted", deal_quantity=Decimal(3),
+        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(10), account=account),
+        status=NS(id=order_id, status="Submitted", order_quantity=Decimal(10), deal_quantity=Decimal(3),
                   cancel_quantity=Decimal(0), order_datetime=None, msg=""),
     )  # fmt: skip
 
@@ -119,7 +118,8 @@ def test_rejected_or_unconfirmed_cancel_never_replaces(monkeypatch: Any, cancel_
     assert account.get_orders()["us-1"].status == OrderStatus.NEW
     account.update_order("us-1", price=181)
     assert account.api.placed == []
-    account.api.trades[0].order.ordno = ""  # 券商沒收過的失敗委託才算結束
+    # 券商沒接受的失敗委託才算結束：模擬環境非交易時段的市價單有委託書號，order_quantity 是 0
+    account.api.trades[0].status.order_quantity = Decimal(0)
     ended = OrderStatus.CANCEL if cancel_status else OrderStatus.NEW
     assert account.get_orders()["us-1"].status == ended
 
