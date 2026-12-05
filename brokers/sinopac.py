@@ -927,7 +927,10 @@ class SinopacUSAccount(Account):
             time_in_force="DAY",
             account=self.account,
         )
-        return self.api.place_order(self._contract(stock_id), order).status.id
+        trade = self.api.place_order(self._contract(stock_id), order)
+        if trade.status.status == "Failed" or not trade.status.id:
+            raise RuntimeError(f"永豐複委託下單失敗：{trade.status.msg}")
+        return trade.status.id
 
     def update_order(
         self,
@@ -961,6 +964,11 @@ class SinopacUSAccount(Account):
     def _cancel(self, trade: Any) -> None:
         """刪單後等券商確認已刪或已全部成交（約 10 秒），否則報錯：被拒（例如剛下單就刪的 -2054）、
         回報 Failed（刪單被拒，委託還在）或沒確認，委託都可能仍在市場上"""
+        if _us_maybe_live(trade):
+            raise RuntimeError(
+                f"永豐複委託 {trade.status.id} 之前的刪改單被拒（{trade.status.msg}），"
+                "委託可能仍在市場上，請到永豐確認並處理後再執行"
+            )
         self.api.cancel_order(trade)
         for attempt in range(10):
             if attempt:
@@ -1031,8 +1039,17 @@ class SinopacUSAccount(Account):
         return USMarket()
 
 
+def _us_maybe_live(trade: Any) -> bool:
+    """刪改單被拒時委託也會標成 Failed：券商收過（有委託書號）又還有剩餘股數，就可能還在市場上"""
+    s = trade.status
+    left = trade.order.quantity - (s.deal_quantity or 0) - (s.cancel_quantity or 0)
+    return s.status == "Failed" and bool(trade.order.ordno) and left > 0
+
+
 def _us_trade_to_order(trade: Any) -> Order:
-    """美股數量是股數（Decimal，可能有小數）；價格轉成 float，executor 才能和報價比較"""
+    """美股數量是股數（Decimal，可能有小數）；價格轉成 float，executor 才能和報價比較；
+    可能還在市場上的 Failed 當成 NEW，executor 才不會略過它補下新單"""
+    status = trade.status.status
     return Order(
         order_id=trade.status.id,
         stock_id=trade.contract.code,
@@ -1040,7 +1057,7 @@ def _us_trade_to_order(trade: Any) -> Order:
         price=float(trade.order.price),
         quantity=trade.order.quantity,
         filled_quantity=trade.status.deal_quantity or 0,
-        status=map_trade_status(trade.status.status),
+        status=OrderStatus.NEW if _us_maybe_live(trade) else map_trade_status(status),
         order_condition=OrderCondition.CASH,
         time=trade.status.order_datetime,
         org_order=trade,

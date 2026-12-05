@@ -18,7 +18,8 @@ INTL = NS(account_type="H", broker_id="9A95", account_id="0001", signed=True)
 def _trade(order_id: str, account: Any = INTL) -> NS:
     return NS(
         contract=NS(code="AAPL"),
-        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(10), account=account),
+        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(10), account=account,
+                 ordno="A0001"),
         status=NS(id=order_id, status="Submitted", deal_quantity=Decimal(3),
                   cancel_quantity=Decimal(0), order_datetime=None, msg=""),
     )  # fmt: skip
@@ -33,6 +34,7 @@ class _Api:
         ]
         self.contracts = NS(get=lambda code, region: NS(code=code))
         self.cancel_status: str | None = "Cancelled"  # None：券商沒回報
+        self.place_status = "PendingSubmit"
 
     def update_status(self, account: Any = None, trade: Any = None) -> None: ...
     def list_trades(self) -> list[NS]: return self.trades  # fmt: skip
@@ -45,7 +47,7 @@ class _Api:
 
     def place_order(self, contract: Any, order: Any) -> NS:
         self.placed.append(order)
-        return NS(status=NS(id="us-new"))
+        return NS(status=NS(id="us-new", status=self.place_status, msg="REJECTED"))
 
     def cancel_order(self, trade: Any) -> None:
         s = trade.status
@@ -97,7 +99,9 @@ def test_orders_positions_and_balances_only_read_the_intl_account(
 
 def test_reprice_replaces_only_the_cancelled_shares(monkeypatch: Any) -> None:
     account = _account(monkeypatch)
-    account.update_order("us-1", price=181)
+    account.api.place_status = "Failed"  # 重下被拒要報錯，原單已經刪掉了
+    with pytest.raises(RuntimeError, match="請手動補單"):
+        account.update_order("us-1", price=181)
     [order] = account.api.placed
     assert (order["action"], order["quantity"], order["price"]) == (
         "Buy",
@@ -113,5 +117,10 @@ def test_rejected_or_unconfirmed_cancel_never_replaces(monkeypatch: Any, cancel_
     account.api.cancel_status = cancel_status
     with pytest.raises(RuntimeError):
         account.cancel_order("us-1")
+    # 刪單被拒的 Failed 可能還在市場上，下一輪 executor 要先刪它，不能略過去補單
+    assert account.get_orders()["us-1"].status == OrderStatus.NEW
     account.update_order("us-1", price=181)
     assert account.api.placed == []
+    account.api.trades[0].order.ordno = ""  # 券商沒收過的失敗委託才算結束
+    ended = OrderStatus.CANCEL if cancel_status else OrderStatus.NEW
+    assert account.get_orders()["us-1"].status == ended
