@@ -93,8 +93,6 @@ def test_orders_positions_and_balances_only_read_the_intl_account(
     assert account.get_settlement() == -9554.64
     with pytest.raises(NotImplementedError):
         account.get_total_balance()
-    with pytest.raises(NotImplementedError):  # 不能拿台股帳戶的成交當覆盤
-        fetch_history(account, "2026-11-01")
 
 
 def test_reprice_replaces_only_the_cancelled_shares(monkeypatch: Any) -> None:
@@ -124,3 +122,30 @@ def test_rejected_or_unconfirmed_cancel_never_replaces(monkeypatch: Any, cancel_
     account.api.trades[0].order.ordno = ""  # 券商沒收過的失敗委託才算結束
     ended = OrderStatus.CANCEL if cancel_status else OrderStatus.NEW
     assert account.get_orders()["us-1"].status == ended
+
+
+def _lot(day: str, qty: str, price: int, cost: str, kind: str = "Buy") -> NS:
+    return NS(acquired_date=day, quantity=Decimal(qty), price=Decimal(price),
+              cost=Decimal(cost), acquisition_type=kind)  # fmt: skip
+
+
+def test_trade_review_history_comes_from_broker_lots(monkeypatch: Any) -> None:
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    api = (account := _account(monkeypatch)).api
+    api.list_profit_loss = lambda acct, begin, end: [
+        NS(detail_id="opaque", code="AAPL", date="2026-11-20", quantity=Decimal(5),
+           price=Decimal(200), cost=Decimal(905), pnl=Decimal(90))
+    ]  # fmt: skip
+    api.list_profit_loss_detail = lambda acct, detail_id: [_lot("2026-11-02", "5", 180, "905")]  # fmt: skip
+    api.list_positions = lambda acct: [NS(id=0, code="AAPL", quantity=Decimal("1.5"))]
+    api.list_position_detail = lambda acct, detail_id: [
+        _lot("2026-11-03", "1.5", 190, "286"), _lot("2026-11-10", "1", 0, "0", "NonTrade"),
+    ]  # fmt: skip
+    hist = fetch_history(account, "2026-11-01", "2026-11-30")
+    fills = hist.fills[["time", "action", "quantity", "price", "fee"]]
+    assert [(str(t), *rest) for t, *rest in fills.itertuples(index=False)] == [
+        ("2026-11-02 09:30:00", "buy", 5.0, 180.0, 5.0),
+        ("2026-11-20 16:00:00", "sell", 5.0, 200.0, 5.0),  # 1000 − 損益 90 − 成本 905
+        ("2026-11-03 09:30:00", "buy", 1.5, 190.0, 1.0),  # 配股的稅批不是成交
+    ]
+    assert hist.holdings == {"AAPL": 1.5}

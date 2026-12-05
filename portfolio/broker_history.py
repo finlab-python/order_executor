@@ -190,6 +190,60 @@ def _sinopac(
     return _shioaji_like(account, start, end, unit=SJUnit.Share)
 
 
+def _sinopac_us(
+    account: Any, start: pd.Timestamp, end: pd.Timestamp, **_: Any
+) -> BrokerHistory:
+    """複委託：賣出與它沖掉的稅批取自已實現損益，持有中的稅批取自庫存明細"""
+    api, acct = account.api, account.account
+    rows, notes = [], []
+
+    def buy(lot: Any, code: str) -> None:
+        if lot.acquired_date is None:
+            notes.append(f"{code} 有賣出的股數查不到買進日期，那部分買進沒有列入")
+            return
+        fee = float(lot.cost) - float(lot.quantity) * float(lot.price)
+        rows.append(
+            _fill(
+                f"{lot.acquired_date} 09:30", code, "buy", lot.quantity, lot.price, fee
+            )
+        )
+
+    for p in api.list_profit_loss(
+        acct, start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+    ):
+        time.sleep(_THROTTLE)
+        for lot in api.list_profit_loss_detail(acct, detail_id=p.detail_id):
+            buy(lot, p.code)
+        # 損益 = 賣出淨收 − 成本，反推賣出的費用
+        charges = float(p.quantity) * float(p.price) - float(p.pnl) - float(p.cost)
+        rows.append(
+            _fill(
+                f"{p.date} 16:00",
+                p.code,
+                "sell",
+                p.quantity,
+                p.price,
+                max(charges, 0.0),
+            )
+        )
+
+    for p in api.list_positions(acct):
+        time.sleep(_THROTTLE)
+        for lot in api.list_position_detail(acct, detail_id=p.id):
+            if lot.acquisition_type == "NonTrade":
+                notes.append(
+                    f"{p.code} 有配股或轉入的股數，不是成交、沒有列入，倒推時算在起始庫存"
+                )
+                continue
+            buy(lot, p.code)
+
+    notes.append(
+        "成交只有日期沒有時間：買進記美東 09:30、賣出記 16:00；"
+        "賣出的費用由已實現損益反推，記在 fee"
+    )
+    return BrokerHistory(_fills(rows), current_shares(account), limitations=notes)
+
+
 # --------------------------------------------------------------- 富邦、元富
 def _fubon(
     account: Any,
@@ -505,6 +559,7 @@ def _binance(
 
 _FETCHERS: dict[str, Callable[..., BrokerHistory]] = {
     "SinopacAccount": _sinopac,
+    "SinopacUSAccount": _sinopac_us,
     "PocketAccount": _shioaji_like,
     "FubonAccount": _fubon,
     "MasterlinkAccount": _masterlink,
