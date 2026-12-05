@@ -1,0 +1,104 @@
+"""永豐複委託美股帳戶 SinopacUSAccount（order_executor#117）；只用假 SDK，不登入、不送單"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from types import SimpleNamespace as NS
+from typing import Any
+
+import pytest
+from finlab_online.core.enums import Action, OrderStatus
+from finlab_online.portfolio.broker_history import fetch_history
+
+from .test_sinopac_realtime_unit import _import_sinopac_module_with_fake_sdk
+
+INTL = NS(account_type="H", broker_id="9A95", account_id="0001", signed=True)
+
+
+def _trade(order_id: str, account: Any = INTL, qty: str = "10") -> NS:
+    return NS(
+        contract=NS(code="AAPL"),
+        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(qty), account=account),
+        status=NS(id=order_id, status="Submitted", deal_quantity=Decimal(3),
+                  cancel_quantity=Decimal(0), order_datetime=None, msg=""),
+    )  # fmt: skip
+
+
+class _Api:
+    def __init__(self) -> None:
+        self.placed: list[Any] = []
+        self.trades = [
+            _trade("us-1"),
+            _trade("tw-1", NS(**{**vars(INTL), "account_type": "S"})),
+        ]
+        self.contracts = NS(get=lambda code, region: NS(code=code, region=region))
+        self.accept_cancel = True
+
+    def update_status(self, account: Any = None, trade: Any = None) -> None: ...
+    def list_trades(self) -> list[NS]: return self.trades  # fmt: skip
+
+    def place_order(self, contract: Any, order: Any) -> NS:
+        self.placed.append(order)
+        return NS(status=NS(id="us-new"))
+
+    def cancel_order(self, trade: Any) -> None:
+        if self.accept_cancel:
+            s = trade.status
+            s.status, s.cancel_quantity = (
+                "Cancelled",
+                trade.order.quantity - s.deal_quantity,
+            )
+
+
+def _account(monkeypatch: Any) -> Any:
+    module = _import_sinopac_module_with_fake_sdk(monkeypatch)
+    module.sj.StockOrder = lambda **kw: kw
+    account = module.SinopacUSAccount.__new__(module.SinopacUSAccount)
+    account.api, account.account = _Api(), INTL
+    account.api.list_positions = lambda acct: [NS(code="AAPL", quantity=Decimal("2.5"))]
+    account.api.settlements = lambda acct: [NS(net_amount=Decimal("-9554.64"), currency="USD")]  # fmt: skip
+    return account
+
+
+@pytest.mark.parametrize(
+    "action, qty, price, sent",
+    [
+        (Action.BUY, 2.7, 180.256, (2, "LMT", Decimal("180.25"))),
+        (Action.SELL, "3", 0.12345, (3, "LMT", Decimal("0.1235"))),
+        (Action.BUY, 0.5, 180.0, None),  # 不足 1 股不送
+    ],
+)
+def test_create_order_sends_whole_shares_on_tick(monkeypatch: Any, action: Action, qty: Any, price: float, sent: Any) -> None:  # fmt: skip
+    account = _account(monkeypatch)
+    account.create_order(action, "AAPL", qty, price)
+    orders = [(o["quantity"], o["price_type"], o["price"]) for o in account.api.placed]
+    assert orders == ([sent] if sent else [])
+    assert all(
+        o["account"] is INTL and o["time_in_force"] == "DAY" for o in account.api.placed
+    )
+
+
+def test_orders_positions_and_balances_only_read_the_intl_account(
+    monkeypatch: Any,
+) -> None:
+    account = _account(monkeypatch)
+    orders = account.get_orders()
+    assert list(orders) == ["us-1"]
+    assert (orders["us-1"].price, orders["us-1"].status) == (180.25, OrderStatus.NEW)
+    assert account.get_position().position[0]["quantity"] == Decimal("2.5")
+    assert account.get_settlement() == -9554.64
+    with pytest.raises(NotImplementedError):
+        account.get_total_balance()
+    with pytest.raises(NotImplementedError):  # 不能拿台股帳戶的成交當覆盤
+        fetch_history(account, "2026-11-01")
+
+
+def test_reprice_replaces_only_the_cancelled_shares(monkeypatch: Any) -> None:
+    account = _account(monkeypatch)
+    account.update_order("us-1", price=181)
+    [order] = account.api.placed
+    assert (order["action"], order["quantity"], order["price"]) == (
+        "Buy",
+        7,
+        Decimal("181.00"),
+    )

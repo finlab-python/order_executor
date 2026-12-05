@@ -5,7 +5,7 @@ import datetime
 import logging
 import os
 import time
-from decimal import Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import Any
 
 import pandas as pd
@@ -34,7 +34,8 @@ from shioaji.position import StockPosition as SJStockPosition
 
 from finlab import data
 from finlab.markets.tw import TWMarket
-from ..core.account import Order, Stock, TWSession, TWStockAccount
+from finlab.markets.us import USMarket
+from ..core.account import Account, Order, Stock, TWSession, TWStockAccount
 from ..core.enums import *
 from ..core.position import Position
 from ..core.realtime_models import (
@@ -66,6 +67,52 @@ class OddLotRepriceError(RuntimeError):
     """
 
 
+def _login(
+    api_key: str | None,
+    secret_key: str | None,
+    certificate_person_id: str | None,
+    certificate_password: str | None,
+    certificate_path: str | None,
+    simulation: bool = False,
+) -> tuple[Any, Any]:
+    """登入 shioaji，回傳 (api, 帳號清單)；模擬環境不需要憑證"""
+    api_key = api_key or os.getenv("SHIOAJI_API_KEY")
+    secret_key = (
+        secret_key or os.getenv("SHIOAJI_SECRET_KEY") or os.getenv("SHIOAJI_API_SECRET")
+    )
+    certificate_password = certificate_password or os.getenv("SHIOAJI_CERT_PASSWORD")
+    certificate_path = certificate_path or os.getenv("SHIOAJI_CERT_PATH")
+    certificate_person_id = certificate_person_id or os.getenv("SHIOAJI_CERT_PERSON_ID")
+
+    if api_key is None:
+        raise ValueError("api_key must be provided and not None.")
+    if secret_key is None:
+        raise ValueError("secret_key must be provided and not None.")
+    if not simulation:
+        if certificate_person_id is None:
+            raise ValueError("certificate_person_id must be provided and not None.")
+        if certificate_password is None:
+            raise ValueError("certificate_password must be provided and not None.")
+        if certificate_path is None:
+            raise ValueError("certificate_path must be provided and not None.")
+        if not os.path.exists(certificate_path):
+            raise ValueError(f"certificate_path {certificate_path} does not exist.")
+
+    api = sj.Shioaji(simulation=True) if simulation else sj.Shioaji()
+    try:
+        accounts = api.login(api_key, secret_key, fetch_contract=False)
+    except TypeError:
+        accounts = api.login(api_key, secret_key)
+
+    if not simulation:
+        api.activate_ca(
+            ca_path=certificate_path,
+            ca_passwd=certificate_password,
+            person_id=certificate_person_id,
+        )
+    return api, accounts
+
+
 class SinopacAccount(TWStockAccount, RealtimeProvider):
     required_module = "shioaji"
     module_version = "1.2.5"
@@ -82,46 +129,14 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         certificate_path: str | None = None,
     ) -> None:
 
-        api_key = api_key or os.getenv("SHIOAJI_API_KEY")
-        secret_key = (
-            secret_key
-            or os.getenv("SHIOAJI_SECRET_KEY")
-            or os.getenv("SHIOAJI_API_SECRET")
+        self.api, self.accounts = _login(
+            api_key,
+            secret_key,
+            certificate_person_id,
+            certificate_password,
+            certificate_path,
         )
-        certificate_password = certificate_password or os.getenv(
-            "SHIOAJI_CERT_PASSWORD"
-        )
-        certificate_path = certificate_path or os.getenv("SHIOAJI_CERT_PATH")
-        certificate_person_id = certificate_person_id or os.getenv(
-            "SHIOAJI_CERT_PERSON_ID"
-        )
-
-        if api_key is None:
-            raise ValueError("api_key must be provided and not None.")
-        if secret_key is None:
-            raise ValueError("secret_key must be provided and not None.")
-        if certificate_person_id is None:
-            raise ValueError("certificate_person_id must be provided and not None.")
-        if certificate_password is None:
-            raise ValueError("certificate_password must be provided and not None.")
-        if certificate_path is None:
-            raise ValueError("certificate_path must be provided and not None.")
-        if not os.path.exists(certificate_path):
-            raise ValueError(f"certificate_path {certificate_path} does not exist.")
-
-        self.api = sj.Shioaji()
-        try:
-            self.accounts = self.api.login(api_key, secret_key, fetch_contract=False)
-        except TypeError:
-            self.accounts = self.api.login(api_key, secret_key)
-
         self.trades: dict[str, SJTrade] = {}
-
-        self.api.activate_ca(
-            ca_path=certificate_path,
-            ca_passwd=certificate_password,
-            person_id=certificate_person_id,
-        )
 
         self._init_realtime()
 
@@ -807,6 +822,235 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
 
     def get_market(self) -> TWMarket:
         return TWMarket()
+
+
+class SinopacUSAccount(Account):
+    """永豐複委託美股帳戶（shioaji 1.8.0 起的 IntlAccount）
+
+    數量都是股數；帳上的小數股照實列在部位，下單只送整數股。美股不能改價，改價是刪單後重下。
+    帳戶淨值還沒有用真帳號對帳，get_total_balance 先報錯。
+    """
+
+    required_module = "shioaji"
+    module_version = "1.8.0"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        secret_key: str | None = None,
+        certificate_person_id: str | None = None,
+        certificate_password: str | None = None,
+        certificate_path: str | None = None,
+        account_id: str | None = None,
+        simulation: bool = False,
+    ) -> None:
+        """account_id：有多個複委託帳戶時指定用哪一個；simulation=True 連永豐模擬環境，不需要憑證"""
+        intl = getattr(getattr(sj, "AccountType", None), "Intl", None)
+        if intl is None:
+            raise ImportError(
+                "永豐複委託美股需要 shioaji 1.8.0 以上：pip install -U shioaji"
+            )
+        self.api, _ = _login(
+            api_key,
+            secret_key,
+            certificate_person_id,
+            certificate_password,
+            certificate_path,
+            simulation,
+        )
+        accounts = [
+            a
+            for a in self.api.list_accounts()
+            if a.account_type == intl and account_id in (None, a.account_id)
+        ]
+        if len(accounts) != 1:
+            raise ValueError(
+                f"找到 {len(accounts)} 個符合的永豐複委託帳戶（account_id={account_id}）；"
+                "沒有就請先開立複委託並簽署 API，有多個請用 account_id 指定"
+            )
+        self.account = accounts[0]
+        if not simulation and not self.account.signed:
+            raise ValueError(
+                "永豐複委託帳戶還沒完成 API 簽署與模擬測試（signed=False），完成後才能查帳與下單"
+            )
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self.api.logout()
+
+    def _contract(self, stock_id: str) -> Any:
+        contract = self.api.contracts.get(stock_id, region="US")
+        if contract is None:
+            raise KeyError(f"永豐查不到美股代號 {stock_id}")
+        return contract
+
+    def create_order(
+        self,
+        action: Action,
+        stock_id: str,
+        quantity: float,
+        price: float | None = None,
+        odd_lot: bool = False,
+        market_order: bool = False,
+        best_price_limit: bool = False,
+        order_cond: OrderCondition = OrderCondition.CASH,
+    ) -> str:
+        """quantity 是股數；只送整數股、現股、當日有效（DAY），不足 1 股不送"""
+        if order_cond != OrderCondition.CASH or best_price_limit:
+            raise ValueError("永豐複委託美股只能現股買賣，也沒有漲跌停價")
+        quantity = Decimal(str(quantity))
+        shares = int(quantity)
+        if shares != quantity:
+            logger.warning(
+                f"create_order: 券商只收整數股，{stock_id} 的 {quantity} 股只送 {shares} 股"
+            )
+        if shares < 1:
+            return ""
+
+        if market_order:
+            price_type, price = "MKT", 0
+        else:
+            if price is None:
+                price = self.get_price([stock_id])[stock_id]
+            # 1 美元以上跳動 0.01、以下 0.0001；買進往下、賣出往上取，不比指定的價格差
+            price = Decimal(str(price))
+            tick = Decimal("0.01") if price >= 1 else Decimal("0.0001")
+            rounding = ROUND_DOWN if action == Action.BUY else ROUND_UP
+            price_type, price = "LMT", price.quantize(tick, rounding)
+
+        order = sj.StockOrder(
+            action="Buy" if action == Action.BUY else "Sell",
+            price=price,
+            quantity=shares,
+            price_type=price_type,
+            time_in_force="DAY",
+            account=self.account,
+        )
+        return self.api.place_order(self._contract(stock_id), order).status.id
+
+    def update_order(
+        self,
+        order_id: str,
+        price: float | None = None,
+        quantity: float | None = None,
+    ) -> None:
+        """美股不能改價：刪單確認後，把刪掉的股數用新價格重下；刪單被拒或沒確認就不重下"""
+        if price is None or quantity is not None:
+            raise NotImplementedError("永豐複委託美股只支援改價（刪單後重下）")
+        trade = self.get_orders()[order_id].org_order
+        cancelled = trade.status.cancel_quantity or 0
+        try:
+            self._cancel(trade)
+        except Exception as e:
+            logger.warning(f"update_order: {e}，不重下")
+            return
+        shares = (trade.status.cancel_quantity or 0) - cancelled
+        try:
+            self.create_order(
+                map_action(trade.order.action), trade.contract.code, shares, price
+            )
+        except Exception as e:
+            raise RuntimeError(
+                f"update_order: 委託 {order_id} 已刪單，但 {shares} 股用新價格重下失敗，請手動補單：{e}"
+            ) from e
+
+    def cancel_order(self, order_id: str) -> None:
+        self._cancel(self.get_orders()[order_id].org_order)
+
+    def _cancel(self, trade: Any) -> None:
+        """刪單後等券商確認沒有剩餘股數（約 10 秒）；被拒（例如剛下單就刪的 -2054）或沒確認就報錯"""
+        self.api.cancel_order(trade)
+        for _ in range(10):
+            if not _us_trade_open(trade):
+                return
+            time.sleep(1)
+            self.api.update_status(trade=trade)
+        if _us_trade_open(trade):
+            raise RuntimeError(
+                f"永豐複委託刪單 {trade.status.id} 沒有確認，委託可能仍在市場上，"
+                f"請確認委託狀態（{trade.status.msg}）"
+            )
+
+    def get_orders(self) -> dict[str, Order]:
+        """每次都向券商重抓：SDK 的委託快取台北 06:00 換日，重新連線後也不會自己補"""
+        self.api.update_status(self.account)
+        mine = (self.account.broker_id, self.account.account_id)
+        return {
+            t.status.id: _us_trade_to_order(t)
+            for t in self.api.list_trades()
+            if t.order.account is not None
+            and t.order.account.account_type == self.account.account_type
+            and (t.order.account.broker_id, t.order.account.account_id) == mine
+        }
+
+    def get_stocks(self, stock_ids: list[str]) -> dict[str, Stock]:
+        """即時報價取 snapshots；庫存的 market_price 是後台參考價，不當即時價"""
+        snapshots = self.api.snapshots([self._contract(s) for s in stock_ids])
+        return {s.code: snapshot_to_stock(s) for s in snapshots}
+
+    def get_position(self) -> Position:
+        """股數保留券商回報的小數，不捨去"""
+        return Position.from_list(
+            [
+                {
+                    "stock_id": p.code,
+                    "quantity": p.quantity,
+                    "order_condition": OrderCondition.CASH,
+                }
+                for p in self.api.list_positions(self.account)
+            ]
+        )
+
+    def get_cash(self) -> float:
+        """美元現金餘額（balance）：不受委託影響；買單一送出就扣的 buying_power 不算現金"""
+        return float(self.api.account_balance(self.account, currency="USD").balance)
+
+    def get_settlement(self) -> float:
+        """未交割款（美元，已含費用，正數應收、負數應付）；當日成交隔天才會列入"""
+        rows = self.api.settlements(self.account)
+        if any(r.currency != "USD" for r in rows):
+            raise ValueError("永豐複委託有非美元的未交割款，不能直接加總")
+        return float(sum(r.net_amount for r in rows))
+
+    def get_total_balance(self) -> float:
+        raise NotImplementedError(
+            "永豐複委託的帳戶淨值還沒有用真帳號對帳：文件沒寫現金餘額是否已含未交割款，"
+            "當日成交也要隔天才列入未交割，直接加總可能重複或漏算。"
+            "請傳入固定的 total_balance，或自行用 get_cash()、get_settlement() 與持股市值計算"
+        )
+
+    def sep_odd_lot_order(self) -> bool:
+        return False
+
+    def support_best_price_limit(self) -> bool:
+        return False
+
+    def get_market(self) -> USMarket:
+        return USMarket()
+
+
+def _us_trade_open(trade: Any) -> bool:
+    """美股委託還有沒成交、沒刪掉的股數"""
+    s = trade.status
+    if s.status in ("Cancelled", "Filled", "Failed"):
+        return False
+    return trade.order.quantity - (s.deal_quantity or 0) - (s.cancel_quantity or 0) > 0
+
+
+def _us_trade_to_order(trade: Any) -> Order:
+    """美股數量是股數（Decimal，可能有小數）；價格轉成 float，executor 才能和報價比較"""
+    return Order(
+        order_id=trade.status.id,
+        stock_id=trade.contract.code,
+        action=map_action(trade.order.action),
+        price=float(trade.order.price),
+        quantity=trade.order.quantity,
+        filled_quantity=trade.status.deal_quantity or 0,
+        status=map_trade_status(trade.status.status),
+        order_condition=OrderCondition.CASH,
+        time=trade.status.order_datetime,
+        org_order=trade,
+    )
 
 
 def _cancel_failed(trade: Any) -> bool:

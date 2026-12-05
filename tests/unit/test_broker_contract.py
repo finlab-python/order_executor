@@ -53,6 +53,7 @@ from .test_masterlink_realtime_unit import (
 from .test_pocket_order_unit import _make_account as _pocket_account
 from .test_schwab_order_safety_unit import _account as _schwab_account
 from .test_schwab_order_safety_unit import _response
+from .test_sinopac_us_account_unit import _account as _sinopac_us_account
 from .test_sinopac_realtime_unit import (
     _FakeOrderShioaji,
     _import_sinopac_module_with_fake_sdk,
@@ -375,6 +376,20 @@ def _schwab(monkeypatch: Any) -> Broker:
     )  # fmt: skip
 
 
+def _sinopac_us(monkeypatch: Any) -> Broker:
+    account = _sinopac_us_account(monkeypatch)
+    api = account.api
+    api.account_balance = lambda *_, **__: NS(balance=100)
+
+    def cancel_unconfirmed() -> str:
+        api.accept_cancel = False
+        return "us-1"
+
+    return Broker(
+        account, lambda: api.placed, reprice={"cancel": cancel_unconfirmed}, target={"AAPL": 1},
+    )  # fmt: skip
+
+
 class _SdkOnlyAccount(TWStockAccount):
     """只實作 SDK 呼叫的假 adapter：時段與定盤規則全部來自共同層"""
 
@@ -429,9 +444,10 @@ def _sdk_only(monkeypatch: Any) -> Broker:
 REAL_BROKERS: dict[str, Callable[[Any], Broker]] = {
     "fubon": _fubon, "taishin": _taishin, "fugle": _fugle, "sinopac": _sinopac,
     "pocket": _pocket, "kgi": _kgi, "yuanta": _yuanta, "binance": _binance, "schwab": _schwab,
+    "sinopac_us": _sinopac_us,
 }  # fmt: skip
 BROKERS = {**REAL_BROKERS, "sdk_only": _sdk_only}
-TW_BROKERS = [name for name in BROKERS if name not in ("binance", "schwab")]
+TW_BROKERS = [n for n in BROKERS if n not in ("binance", "schwab", "sinopac_us")]
 
 _FUGLE_Q = {"position": "sdk.get_inventories", "orders": "sdk.get_order_results",
             "cash": "sdk.get_balance", "settlement": "sdk.get_settlements"}  # fmt: skip
@@ -502,6 +518,13 @@ QUERIES: dict[str, dict[str, list[tuple[str, ...]]]] = {
         "get_cash": [(_SCHWAB_ACCOUNT,)],
         "get_total_balance": [(_SCHWAB_ACCOUNT,)],
         "get_settlement": [()],  # 嘉信未實作，永遠報錯
+    },
+    "sinopac_us": {
+        "get_position": [("api.list_positions",)],
+        "get_orders": [("api.list_trades",)],
+        "get_cash": [("api.account_balance",)],
+        "get_settlement": [("api.settlements",)],
+        "get_total_balance": [()],  # 還沒用真帳號對帳，永遠報錯
     },
 }
 QUERY_CASES = [
@@ -727,6 +750,7 @@ def test_wrong_quote_currency_raises_before_cancelling(monkeypatch: Any) -> None
             "yuanta": ("board_lot", "odd_lot"),
             "binance": ("cancel",),
             "schwab": ("cancel",),
+            "sinopac_us": ("cancel",),
         }.items()
         for case in cases
     ],
@@ -795,6 +819,8 @@ def _arm_cancel(broker: Broker, name: str, accepted: bool) -> None:
         api.reject = not accepted
         stores = NS(StkStoreList=_List([]))  # 不留庫存，只看補單
         api.GetStoreSummary = lambda _: api._reply("GetStoreSummary", stores)
+    elif name == "sinopac_us":
+        account.api.accept_cancel = accepted
     elif name == "sinopac":
         if not accepted:
             broker.reprice["odd_lot_failed_status"]()

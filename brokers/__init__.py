@@ -12,6 +12,7 @@ _EXPORTS: dict[str, str] = {
     "PocketAccount": ".pocket",
     "SchwabAccount": ".schwab",
     "SinopacAccount": ".sinopac",
+    "SinopacUSAccount": ".sinopac",
     "TaishinAccount": ".taishin",
     "YuantaAccount": ".yuanta",
 }
@@ -26,6 +27,7 @@ __all__ = [
     "PocketAccount",
     "SchwabAccount",
     "SinopacAccount",
+    "SinopacUSAccount",
     "TaishinAccount",
     "YuantaAccount",
 ]
