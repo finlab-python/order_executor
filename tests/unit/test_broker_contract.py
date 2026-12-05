@@ -379,7 +379,6 @@ def _schwab(monkeypatch: Any) -> Broker:
 def _sinopac_us(monkeypatch: Any) -> Broker:
     account = _sinopac_us_account(monkeypatch)
     api = account.api
-    api.account_balance = lambda *_, **__: NS(balance=100)
 
     def cancel_unconfirmed() -> str:
         api.accept_cancel = False

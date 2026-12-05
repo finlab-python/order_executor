@@ -5,7 +5,7 @@ import datetime
 import logging
 import os
 import time
-from decimal import ROUND_DOWN, ROUND_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 import pandas as pd
@@ -55,6 +55,7 @@ from ..core.realtime_normalizers import (
     to_optional_float,
 )
 from ..core.realtime_provider import RealtimeProvider
+from ..core.utils import _round_to_us_tick
 
 logger = logging.getLogger(__name__)
 
@@ -913,11 +914,10 @@ class SinopacUSAccount(Account):
         else:
             if price is None:
                 price = self.get_price([stock_id])[stock_id]
-            # 1 美元以上跳動 0.01、以下 0.0001；買進往下、賣出往上取，不比指定的價格差
-            price = Decimal(str(price))
-            tick = Decimal("0.01") if price >= 1 else Decimal("0.0001")
-            rounding = ROUND_DOWN if action == Action.BUY else ROUND_UP
-            price_type, price = "LMT", price.quantize(tick, rounding)
+            # 買進往下、賣出往上取到跳動單位，不比指定的價格差
+            direction = "floor" if action == Action.BUY else "ceil"
+            price = _round_to_us_tick(float(price), direction)
+            price_type, price = "LMT", Decimal(str(price))
 
         order = sj.StockOrder(
             action="Buy" if action == Action.BUY else "Sell",
@@ -974,14 +974,14 @@ class SinopacUSAccount(Account):
 
     def get_orders(self) -> dict[str, Order]:
         """每次都向券商重抓：SDK 的委託快取台北 06:00 換日，重新連線後也不會自己補"""
-        self.api.update_status(self.account)
-        mine = (self.account.broker_id, self.account.account_id)
+        acct = self.account
+        self.api.update_status(acct)
+        mine = (acct.account_type, acct.broker_id, acct.account_id)
         return {
             t.status.id: _us_trade_to_order(t)
             for t in self.api.list_trades()
-            if t.order.account is not None
-            and t.order.account.account_type == self.account.account_type
-            and (t.order.account.broker_id, t.order.account.account_id) == mine
+            if (a := t.order.account) is not None
+            and (a.account_type, a.broker_id, a.account_id) == mine
         }
 
     def get_stocks(self, stock_ids: list[str]) -> dict[str, Stock]:

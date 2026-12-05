@@ -15,10 +15,10 @@ from .test_sinopac_realtime_unit import _import_sinopac_module_with_fake_sdk
 INTL = NS(account_type="H", broker_id="9A95", account_id="0001", signed=True)
 
 
-def _trade(order_id: str, account: Any = INTL, qty: str = "10") -> NS:
+def _trade(order_id: str, account: Any = INTL) -> NS:
     return NS(
         contract=NS(code="AAPL"),
-        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(qty), account=account),
+        order=NS(action="Buy", price=Decimal("180.25"), quantity=Decimal(10), account=account),
         status=NS(id=order_id, status="Submitted", deal_quantity=Decimal(3),
                   cancel_quantity=Decimal(0), order_datetime=None, msg=""),
     )  # fmt: skip
@@ -31,11 +31,14 @@ class _Api:
             _trade("us-1"),
             _trade("tw-1", NS(**{**vars(INTL), "account_type": "S"})),
         ]
-        self.contracts = NS(get=lambda code, region: NS(code=code, region=region))
+        self.contracts = NS(get=lambda code, region: NS(code=code))
         self.accept_cancel = True
 
     def update_status(self, account: Any = None, trade: Any = None) -> None: ...
     def list_trades(self) -> list[NS]: return self.trades  # fmt: skip
+    def list_positions(self, account: Any) -> list[NS]: return [NS(code="AAPL", quantity=Decimal("2.5"))]  # fmt: skip
+    def account_balance(self, account: Any, currency: str) -> NS: return NS(balance=100)  # fmt: skip
+    def settlements(self, account: Any) -> list[NS]: return [NS(net_amount=Decimal("-9554.64"), currency="USD")]  # fmt: skip
 
     def place_order(self, contract: Any, order: Any) -> NS:
         self.placed.append(order)
@@ -44,10 +47,8 @@ class _Api:
     def cancel_order(self, trade: Any) -> None:
         if self.accept_cancel:
             s = trade.status
-            s.status, s.cancel_quantity = (
-                "Cancelled",
-                trade.order.quantity - s.deal_quantity,
-            )
+            s.status = "Cancelled"
+            s.cancel_quantity = trade.order.quantity - s.deal_quantity
 
 
 def _account(monkeypatch: Any) -> Any:
@@ -55,8 +56,6 @@ def _account(monkeypatch: Any) -> Any:
     module.sj.StockOrder = lambda **kw: kw
     account = module.SinopacUSAccount.__new__(module.SinopacUSAccount)
     account.api, account.account = _Api(), INTL
-    account.api.list_positions = lambda acct: [NS(code="AAPL", quantity=Decimal("2.5"))]
-    account.api.settlements = lambda acct: [NS(net_amount=Decimal("-9554.64"), currency="USD")]  # fmt: skip
     return account
 
 
