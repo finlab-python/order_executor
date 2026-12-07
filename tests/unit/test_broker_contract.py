@@ -797,6 +797,7 @@ def test_failed_reprice_does_not_place_a_new_order(
 def test_orders_mark_odd_lots_by_lot_type(monkeypatch: Any, name: str) -> None:
     """零股看委託的交易別（盤中、盤後零股），整股與定盤不是零股（order_executor#122）"""
     broker = BROKERS[name](monkeypatch)
+    _freeze(monkeypatch, broker, (10, 0, 0))
     assert [broker.order_of(lot).odd_lot for lot in broker.lots] == [False, True, True, False]
 
 
