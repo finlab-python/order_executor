@@ -6,6 +6,7 @@ OrderExecutor 單元測試
 
 from __future__ import annotations
 
+import datetime
 import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
@@ -13,6 +14,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 # 導入被測試的模組
+from finlab_online.core.account import Order
 from finlab_online.enums import Action, OrderCondition, OrderStatus
 from finlab_online.order_executor import OrderExecutor, Position
 
@@ -788,6 +790,44 @@ class TestOrderExecutorUnit(MockTestCase, AccountTestMixin):
                 oe.update_order_price(extra_bid_pct=pct)
                 calls = self.mock_account.update_order.call_args_list
                 self.assertEqual([c.kwargs["price"] for c in calls], expected)
+
+    def test_update_order_price_odd_lot_only(self) -> None:
+        """odd_lot_only 只改仍有效的零股委託，整張不改價、不刪單、不重下（order_executor#122）"""
+        self.mock_account.get_stocks.return_value = {"2330": Mock(close=100.0)}
+        self.mock_account.get_price_info = Mock(
+            return_value={"2330": {"漲停價": 110.0, "跌停價": 90.0}}
+        )
+        S = OrderStatus
+
+        def order(status: OrderStatus, odd_lot: bool, action: Action = Action.BUY,
+                  price: float = 95.0) -> Order:  # fmt: skip
+            filled = 0.1 if status == S.PARTIALLY_FILLED else 0
+            return Order("", "2330", action, price, 2, filled, status,
+                         OrderCondition.CASH, datetime.datetime(2026, 12, 7), odd_lot=odd_lot)  # fmt: skip
+
+        self.mock_account.get_orders.return_value = {
+            "board": order(S.NEW, False),
+            "board_partial": order(S.PARTIALLY_FILLED, False, Action.SELL, 105.0),
+            "odd_buy": order(S.NEW, True),
+            "odd_sell_partial": order(S.PARTIALLY_FILLED, True, Action.SELL, 105.0),
+            "odd_filled": order(S.FILLED, True),
+            "odd_cancelled": order(S.CANCEL, True),
+            "odd_same_price": order(S.NEW, True, price=100.0),
+        }
+        oe = OrderExecutor(Position({}), self.mock_account)
+        oe.update_order_price(odd_lot_only=True)
+        calls = self.mock_account.update_order.call_args_list
+        self.assertEqual(
+            [(c.args[0], c.kwargs["price"]) for c in calls],
+            [("odd_buy", 100.0), ("odd_sell_partial", 100.0)],
+        )
+        self.mock_account.cancel_order.assert_not_called()
+        self.mock_account.create_order.assert_not_called()
+
+        self.mock_account.update_order.reset_mock()
+        self.mock_account.get_orders.return_value = {}
+        oe.update_order_price(odd_lot_only=True)
+        self.mock_account.update_order.assert_not_called()
 
 
 class TestCalculatePriceWithExtraBid(unittest.TestCase):

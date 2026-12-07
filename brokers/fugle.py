@@ -770,6 +770,7 @@ def create_finlab_order(order: dict[str, Any]) -> Order:
         order_condition=order_condition,
         time=order_time,
         org_order=org_order,
+        odd_lot=order.get("ap_code") in (APCode.Odd, APCode.IntradayOdd),
     )
 
 

@@ -79,6 +79,7 @@ class Broker:
     is_market: Callable[[Any], bool] = lambda _: False
     failure: Any = None  # SDK 查詢失敗但不拋例外時的回傳值
     reprice: dict[str, Callable[[], Any]] = field(default_factory=dict)
+    order_of: Callable[[Any], Order] | None = None  # 某交易別的委託回報轉成 Order
     target: dict[str, float] = field(default_factory=lambda: {"2330": 1})
 
 
@@ -124,6 +125,7 @@ def _fubon(monkeypatch: Any) -> Broker:
                 modify_quantity=lambda *_: NS(is_success=False, message="rejected"),
             ),
         },
+        order_of=lambda lot: account._create_finlab_order(_order_result(market_type=lot)),
     )  # fmt: skip
 
 
@@ -164,6 +166,7 @@ def _taishin(monkeypatch: Any) -> Broker:
             "board_lot": partial(arm, "Common", modify_price=_raise),
             "odd_lot": partial(arm, "IntradayOdd", modify_volume=_raise),
         },
+        order_of=lambda lot: account._create_finlab_order(_record(market_type=lot)),
     )  # fmt: skip
 
 
@@ -204,6 +207,7 @@ def _fugle(monkeypatch: Any) -> Broker:
             "board_lot": partial(arm, _row(ap_code="1"), modify_price=_reject),
             "odd_lot": partial(arm, _row(), cancel_order=_raise),
         },
+        order_of=lambda lot: module.create_finlab_order(_row(ap_code=lot)),
     )  # fmt: skip
 
 
@@ -245,7 +249,14 @@ def _sinopac(monkeypatch: Any) -> Broker:
             "odd_lot": cancel_raises,
             "odd_lot_failed_status": cancel_reports_failed,
         },
+        order_of=partial(_shioaji_order, module),
     )  # fmt: skip
+
+
+def _shioaji_order(module: Any, lot: str) -> Order:
+    trade = _odd_lot_trade()
+    trade.order.order_lot = lot
+    return module.trade_to_order(trade)
 
 
 def _shioaji_snapshots(contracts: list[Any]) -> list[NS]:
@@ -281,6 +292,7 @@ def _pocket(monkeypatch: Any) -> Broker:
         ("Common", "IntradayOdd", "Odd", "Fixing"),
         is_market=lambda o: o.price_type == "MKT",
         reprice={"board_lot": board_lot},
+        order_of=partial(_shioaji_order, sys.modules[type(account).__module__]),
     )  # fmt: skip
 
 
@@ -308,6 +320,13 @@ def _kgi(monkeypatch: Any) -> Broker:
             setattr(order, name, fn)
         return order_id
 
+    def order_of(lot: str) -> Order:
+        trade = order.create_order(
+            action=KGI_SDK.Action.Buy, symbol="2330", price=500, qty=2,
+            order_cond=KGI_SDK.OrderCond.CASH, odd_lot=KGI_SDK.OddLot[lot],
+        )  # fmt: skip
+        return account.get_orders()[trade.order.order_id]
+
     return Broker(
         account, lambda: order.calls,
         lambda o: o["odd_lot"].name,
@@ -317,6 +336,7 @@ def _kgi(monkeypatch: Any) -> Broker:
             "board_lot": partial(arm, 2, False, update_order=_reject),
             "odd_lot": partial(arm, 300, True, cancel_order=lambda *_: None),
         },
+        order_of=order_of,
     )  # fmt: skip
 
 
@@ -337,6 +357,11 @@ def _yuanta(monkeypatch: Any) -> Broker:
         api.reject = True
         return order_id
 
+    def order_of(lot: int) -> Order:
+        order_id = arm(2, False)
+        api.records[order_id].APCode = lot
+        return account.get_orders()[order_id]
+
     return Broker(
         account, lambda: [o for o in api.sent if o.TradeKind == 0],
         lambda o: o.APCode,
@@ -345,6 +370,7 @@ def _yuanta(monkeypatch: Any) -> Broker:
         is_market=lambda o: o.PriceFlag == "M",
         failure=False,
         reprice={"board_lot": partial(arm, 2, False), "odd_lot": partial(arm, 300, True)},
+        order_of=order_of,
     )  # fmt: skip
 
 
@@ -764,6 +790,13 @@ def test_failed_reprice_does_not_place_a_new_order(
     with contextlib.suppress(Exception):
         broker.account.update_order(order_id, price=CLOSE + 1)
     assert broker.placed() == []
+
+
+@pytest.mark.parametrize("name", [n for n in TW_BROKERS if n in REAL_BROKERS])
+def test_orders_mark_odd_lots_by_lot_type(monkeypatch: Any, name: str) -> None:
+    """零股看委託的交易別（盤中、盤後零股），整股與定盤不是零股（order_executor#122）"""
+    broker = BROKERS[name](monkeypatch)
+    assert [broker.order_of(lot).odd_lot for lot in broker.lots] == [False, True, True, False]
 
 
 def _arm_pocket_trade(

@@ -414,6 +414,7 @@ executor.update_order_price(extra_bid_pct=0.01)
 |---|---|---|---|
 | `extra_bid_pct` | `float` | `0` | Move the new limit price by this fraction; valid range -0.1 to 0.1. |
 | `buy_only` / `sell_only` | `bool` | `False` | Reprice only buy orders or only sell orders. |
+| `odd_lot_only` | `bool` | `False` | Reprice only odd-lot orders (Taiwan); round-lot orders keep their price. |
 
 ### executor.cancel_orders()
 
@@ -525,6 +526,7 @@ Each `Order` (a dataclass) has these fields:
 | `order_condition` | `OrderCondition` | Cash, margin, short-selling or day-trading condition. |
 | `time` | `datetime.datetime` | Order time. |
 | `org_order` | `Any` | The broker's original order object. |
+| `odd_lot` | `bool` | Whether it is a Taiwan odd-lot order (intraday or after-hours), read from the broker's order type, not the quantity. |
 
 ## Common questions
 

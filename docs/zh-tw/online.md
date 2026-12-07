@@ -643,7 +643,7 @@ create_orders(market_order, best_price_limit, view_only, extra_bid_pct, progress
 #### finlab.online.core.executor.OrderExecutor.update_order_price
 
 ```python
-update_order_price(extra_bid_pct, buy_only, sell_only) -> None
+update_order_price(extra_bid_pct, buy_only, sell_only, odd_lot_only) -> None
 ```
 
 更新委託單，將委託單的限價調整成當天最後一筆價格。
@@ -654,6 +654,7 @@ update_order_price(extra_bid_pct, buy_only, sell_only) -> None
 - `extra_bid_pct` (float, default 0): 以該百分比值乘以價格進行追價下單，如設定為 0.1 時，將以超出(低於)現價之10%價格下單，以漲停(跌停)價為限。參數有效範圍為 0 到 0.1 內
 - `buy_only` (bool, default False): 若設為 True，只更新買單
 - `sell_only` (bool, default False): 若設為 True，只更新賣單
+- `odd_lot_only` (bool, default False): 若設為 True，只更新零股委託，整張委託維持原價
 
 ## 下單前要檢查的事
 
@@ -709,7 +710,7 @@ for order_id, order in account.get_orders().items():
 ### finlab.online.core.account.Order
 
 ```python
-Order(order_id, stock_id, action, price, quantity, filled_quantity, status, order_condition, time, org_order)
+Order(order_id, stock_id, action, price, quantity, filled_quantity, status, order_condition, time, org_order, odd_lot)
 ```
 
 Order status
@@ -727,6 +728,7 @@ Order status
 - `status` (OrderStatus): 委託狀態，可以設定為：'NEW', 'PARTIALLY_FILLED', 'FILLED', 'CANCEL'
 - `time` (datetime.datetime): 委託時間
 - `org_order` (Any = None): 券商所提供的委託物件格式
+- `odd_lot` (bool = False): 是否為零股委託（盤中或盤後零股），依券商回報的交易別判斷，不看股數
 
 ## 常見問題
 

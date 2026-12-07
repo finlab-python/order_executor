@@ -1174,6 +1174,7 @@ class MasterlinkAccount(TWStockAccount, RealtimeProvider):
             order_condition=order_condition,
             time=full_timestamp,
             org_order=order,
+            odd_lot=self._is_odd_lot_market_type(getattr(order, "market_type", "")),
         )
 
     def get_stocks(self, stock_ids: list[str]) -> dict[str, Stock]:

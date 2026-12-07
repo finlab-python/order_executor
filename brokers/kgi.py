@@ -289,7 +289,8 @@ class KGIAccount(TWStockAccount):
     @staticmethod
     def _to_order(order_id: str, trade: Any, today: datetime.date) -> Order:
         order, order_status = trade.order, trade.order_status
-        divisor = 1000 if order.odd_lot in _ODD_LOTS else 1
+        odd_lot = order.odd_lot in _ODD_LOTS
+        divisor = 1000 if odd_lot else 1
         filled = Decimal(sum(d.quantity for d in order_status.deals)) / divisor
         remaining = Decimal(order_status.modified_quantity or 0) / divisor
 
@@ -321,6 +322,7 @@ class KGIAccount(TWStockAccount):
                 datetime.datetime.strptime(digits[:6].ljust(6, "0"), "%H%M%S").time(),
             ),
             org_order=trade,
+            odd_lot=odd_lot,
         )
 
     def _snapshots(self, stock_ids: list[str]) -> dict[str, Any]:
