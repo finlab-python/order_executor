@@ -464,6 +464,7 @@ def trade_to_order(trade: Any) -> Order:
         order_condition=order_condition,
         time=trade.status.order_datetime,
         org_order=trade,
+        odd_lot=trade.order.order_lot in ("IntradayOdd", "Odd"),
     )
 
 

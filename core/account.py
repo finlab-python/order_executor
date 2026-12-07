@@ -73,6 +73,7 @@ class Order:
         status (OrderStatus): 委託狀態，可以設定為：'NEW', 'PARTIALLY_FILLED', 'FILLED', 'CANCEL'
         time (datetime.datetime): 委託時間
         org_order (Any = None): 券商所提供的委託物件格式
+        odd_lot (bool = False): 是否為零股委託（盤中或盤後零股），依券商回報的交易別判斷，不看股數
     """
 
     order_id: str
@@ -85,6 +86,7 @@ class Order:
     order_condition: OrderCondition
     time: datetime.datetime
     org_order: Any = None
+    odd_lot: bool = False
 
     @property
     def symbol(self) -> str:

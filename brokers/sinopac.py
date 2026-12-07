@@ -1111,7 +1111,8 @@ def trade_to_order(trade: SJTrade) -> Order:
     quantity = Decimal(trade.order.quantity)
     filled_quantity = Decimal(trade.status.deal_quantity)
 
-    if trade.order.order_lot in ("IntradayOdd", "Odd"):
+    odd_lot = trade.order.order_lot in ("IntradayOdd", "Odd")
+    if odd_lot:
         quantity /= 1000
         filled_quantity /= 1000
 
@@ -1130,6 +1131,7 @@ def trade_to_order(trade: SJTrade) -> Order:
         order_condition=order_condition,
         time=trade.status.order_datetime,
         org_order=trade,
+        odd_lot=odd_lot,
     )
 
 

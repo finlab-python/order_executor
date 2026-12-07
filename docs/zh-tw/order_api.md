@@ -279,6 +279,9 @@ order_executer.create_orders()
 # 更新限價（將最後一筆成交價當成新的限價）
 order_executer.update_order_price()
 
+# 只更新零股委託的限價，整張委託維持原價
+order_executer.update_order_price(odd_lot_only=True)
+
 # 刪除所有委託單
 order_executer.cancel_orders()
 ```

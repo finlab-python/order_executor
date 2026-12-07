@@ -263,6 +263,9 @@ For orders that have not filled yet:
 # Update limit price (use the latest transaction price as new limit price)
 order_executer.update_order_price()
 
+# Reprice only odd-lot orders; round-lot orders keep their price
+order_executer.update_order_price(odd_lot_only=True)
+
 # Cancel all pending orders
 order_executer.cancel_orders()
 ```

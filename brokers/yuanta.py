@@ -481,6 +481,7 @@ class YuantaAccount(TWStockAccount):
                 date.ushtYear, date.bytMon, date.bytDay, t.bytHour, t.bytMin, t.bytSec
             ),
             org_order=record,
+            odd_lot=_is_odd(record),
         )
 
     def _quotes(self, stock_ids: list[str]) -> dict[str, Any]:

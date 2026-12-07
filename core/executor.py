@@ -537,6 +537,7 @@ class OrderExecutor:
         extra_bid_pct: float = 0,
         buy_only: bool = False,
         sell_only: bool = False,
+        odd_lot_only: bool = False,
     ) -> None:
         """更新委託單，將委託單的限價調整成當天最後一筆價格。
         （讓沒成交的限價單去追價）
@@ -544,6 +545,7 @@ class OrderExecutor:
             extra_bid_pct (float): 以該百分比值乘以價格進行追價下單，如設定為 0.1 時，將以超出(低於)現價之10%價格下單，以漲停(跌停)價為限。參數有效範圍為 0 到 0.1 內
             buy_only (bool): 若設為 True，只更新買單
             sell_only (bool): 若設為 True，只更新賣單
+            odd_lot_only (bool): 若設為 True，只更新零股委託，整張委託維持原價
         """
         if extra_bid_pct < -0.1 or extra_bid_pct > 0.1:
             raise ValueError(
@@ -570,6 +572,9 @@ class OrderExecutor:
                     continue
 
                 if sell_only and o.action == Action.BUY:
+                    continue
+
+                if odd_lot_only and not o.odd_lot:
                     continue
 
                 sid = self._order_symbol(o)

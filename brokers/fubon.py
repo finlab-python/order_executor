@@ -49,6 +49,7 @@ from ..core.realtime_provider import RealtimeProvider
 # 常數定義
 STOCK_LOT_SIZE = 1000  # 一張股票的股數
 ODD_LOT_THRESHOLD = STOCK_LOT_SIZE  # 零股判斷閾值
+_ODD_MARKET_TYPES = (MarketType.IntradayOdd, MarketType.Odd, MarketType.EmgOdd)
 
 
 class FubonAccount(TWStockAccount, RealtimeProvider):
@@ -791,6 +792,7 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
             order_condition=order_condition,
             time=order_time,
             org_order=order,
+            odd_lot=getattr(order, "market_type", None) in _ODD_MARKET_TYPES,
         )
 
     def _parse_order_status(self, order: Any) -> OrderStatus:
@@ -1343,11 +1345,7 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
             if price:
                 order_record = order.org_order
                 # 判斷是否為零股
-                if getattr(order_record, "market_type", "") in [
-                    MarketType.IntradayOdd,
-                    MarketType.Odd,
-                    MarketType.EmgOdd,
-                ]:
+                if getattr(order_record, "market_type", "") in _ODD_MARKET_TYPES:
                     # 零股模式需要特別處理：取消原委託單並重新創建
                     action = order.action
                     stock_id = order.stock_id
@@ -1413,11 +1411,7 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
                     order_record = order.org_order
                     # 根據市場類型確定數量單位
                     market_type = getattr(order_record, "market_type", None)
-                    is_odd_lot = market_type in [
-                        MarketType.IntradayOdd,
-                        MarketType.Odd,
-                        MarketType.EmgOdd,
-                    ]
+                    is_odd_lot = market_type in _ODD_MARKET_TYPES
                     filled_qty = float(getattr(order_record, "filled_qty", 0))
 
                     # 計算新的委託數量 - 注意文檔中說明「修改後數量包含此委託單已成交部份」
