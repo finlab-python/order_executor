@@ -358,6 +358,7 @@ def _yuanta(monkeypatch: Any) -> Broker:
         return order_id
 
     def order_of(lot: int) -> Order:
+        api.reject = False  # arm 會讓之後的委託被拒
         order_id = arm(2, False)
         api.records[order_id].APCode = lot
         return account.get_orders()[order_id]
