@@ -8,8 +8,9 @@ import os
 import time
 from configparser import ConfigParser
 from decimal import Decimal
+from functools import cached_property
 from threading import Thread
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import requests
@@ -58,8 +59,6 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
         self.check_version()
         self.market = "tw_stock"
 
-        self.market_api_key = market_api_key
-
         # Support both ESUN_* (new) and FUGLE_* (legacy) environment variables
         if "ESUN_CONFIG_PATH" in os.environ:
             config_path = os.environ["ESUN_CONFIG_PATH"]
@@ -100,6 +99,7 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
         sdk = SDK(config)
         sdk.login()
         self.sdk = sdk
+        self._market_config = config
         self.market_api_key = market_api_key
         self.user_account = config["User"]["Account"]
 
@@ -248,17 +248,33 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
     def unsubscribe_bidask(self, stock_ids: list[str]) -> None:
         raise NotImplementedError("Fugle/Esun SDK does not support bidask streaming")
 
-    def _get_marketdata_json(self, path: str, **params: Any) -> dict[str, Any]:
-        if not self.market_api_key:
-            raise ValueError("market_api_key is required for market-data backfill")
+    @cached_property
+    def _market_sdk(self) -> Any:
+        from esun_marketdata import EsunMarketdata
 
-        response = requests.get(
-            f"https://api.fugle.tw/marketdata/v1.0/{path}",
-            headers={"X-API-KEY": self.market_api_key},
-            params=params or None,
-        )
-        response.raise_for_status()
-        return response.json()
+        sdk = EsunMarketdata(self._market_config)
+        sdk.login()
+        return sdk
+
+    def _get_marketdata_json(
+        self, endpoint: Literal["quote", "trades"], symbol: str, **params: Any
+    ) -> dict[str, Any]:
+        if self.market_api_key:
+            response = requests.get(
+                f"https://api.fugle.tw/marketdata/v1.0/stock/intraday/{endpoint}/{symbol}",
+                headers={"X-API-KEY": self.market_api_key},
+                params=params or None,
+            )
+            response.raise_for_status()
+            return response.json()
+
+        intraday = self._market_sdk.rest_client.stock.intraday
+        fetch = intraday.quote if endpoint == "quote" else intraday.trades
+        payload = fetch(symbol=symbol, **params)
+        # The SDK returns the JSON error body even for unsuccessful HTTP responses.
+        if "statusCode" in payload:
+            raise ValueError(f"E.SUN {endpoint} failed ({payload['statusCode']})")
+        return payload
 
     def backfill_ticks(
         self,
@@ -273,7 +289,7 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
         for stock_id in stock_ids:
             ticks: list[Tick] = []
             try:
-                quote = self._get_marketdata_json(f"stock/intraday/quote/{stock_id}")
+                quote = self._get_marketdata_json("quote", stock_id)
                 prev_close = get_first_valid_float(
                     quote,
                     "previousClose",
@@ -293,7 +309,8 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                 seen_pages: set[tuple[int, Any, Any]] = set()
                 while True:
                     payload = self._get_marketdata_json(
-                        f"stock/intraday/trades/{stock_id}",
+                        "trades",
+                        stock_id,
                         limit=limit,
                         offset=offset,
                     )
@@ -348,7 +365,7 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
         backfilled: dict[str, BidAsk] = {}
         for stock_id in stock_ids:
             try:
-                quote = self._get_marketdata_json(f"stock/intraday/quote/{stock_id}")
+                quote = self._get_marketdata_json("quote", stock_id)
                 bidask = build_bidask_from_quote(stock_id, quote)
                 backfilled[stock_id] = bidask
                 if emit:
@@ -567,11 +584,7 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
         ret: dict[str, Stock] = {}
         for s in stock_ids:
             try:
-                res = requests.get(
-                    f"https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/{s}",
-                    headers={"X-API-KEY": self.market_api_key},
-                )
-                json_response = res.json()
+                json_response = self._get_marketdata_json("quote", s)
                 ret[s] = to_finlab_stock(json_response)
 
                 # 今天還沒成交時用今日參考價（除權息日不等於昨收）；沒有參考價時，下單由參考價表補

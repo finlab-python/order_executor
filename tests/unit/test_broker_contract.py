@@ -189,7 +189,8 @@ def _fugle(monkeypatch: Any) -> Broker:
         "symbol": "2330", "closePrice": CLOSE, "openPrice": CLOSE, "highPrice": CLOSE,
         "lowPrice": CLOSE, "lastTrade": {},
     }  # fmt: skip
-    monkeypatch.setattr(module.requests, "get", lambda *_, **__: NS(json=lambda: quote))
+    response = NS(json=lambda: quote, raise_for_status=lambda: None)
+    monkeypatch.setattr(module.requests, "get", lambda *_, **__: response)
 
     def arm(row: dict[str, Any], **calls: Any) -> str:
         results[0] = row

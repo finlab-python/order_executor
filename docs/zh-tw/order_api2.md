@@ -292,15 +292,14 @@ pm.to_local()
 [▶ YouTube](https://www.youtube.com/watch?v=AAGcIgJAUVY)
 
 1. 照 [config 教學](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/trading/quick-start/)取得 config 設定檔。
-2. 登入[玉山證券 API](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/key/)，取得市場行情 Token。
-3. 設定環境變數並連線：
+2. 到[玉山 SDK 下載頁](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/download/download-sdk/)下載並安裝適合你作業系統的 `esun_trade` 和 `esun_marketdata` Python 套件。交易與行情共用同一份設定檔。
+3. 依下例設定環境變數。使用玉山行情 SDK 時，請省略 `market_api_key`，並移除 `ESUN_MARKET_API_KEY` 和 `FUGLE_MARKET_API_KEY`。提供行情金鑰會沿用舊版 Fugle REST API。
 
 ```python
 from finlab.online.esun_account import EsunAccount
 import os
 
 os.environ['ESUN_CONFIG_PATH'] = '玉山證券交易設定檔(config.ini.example)路徑'
-os.environ['ESUN_MARKET_API_KEY'] = '玉山證券的行情API Token'
 os.environ['ESUN_ACCOUNT_PASSWORD'] = '玉山證券的帳號密碼'
 os.environ['ESUN_CERT_PASSWORD'] = '玉山證券的憑證密碼'
 

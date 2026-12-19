@@ -166,3 +166,50 @@ def test_fugle_get_bidask_snapshot_uses_marketdata_http_api(monkeypatch: Any) ->
     assert snapshots["2330"].ask_prices[:2] == [100.5, 101.0]
     assert len(bidasks) == 1
     assert bidasks[0].bid_volumes[:2] == [10, 9]
+
+
+def test_esun_config_marketdata(monkeypatch: Any, tmp_path: Any) -> None:
+    from unittest.mock import Mock, call
+
+    fugle = _import_fugle_module_with_fake_sdk(monkeypatch)
+    monkeypatch.delitem(sys.modules, "finlab_online.brokers.esun", raising=False)
+    esun = importlib.import_module("finlab_online.brokers.esun")
+    config = tmp_path / "config.ini"
+    config.write_text("[User]\nAccount = demo\n")
+    monkeypatch.setenv("ESUN_CONFIG_PATH", str(config))
+    for name in ("ESUN_MARKET_API_KEY", "FUGLE_MARKET_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    trade, market = Mock(), Mock()
+    monkeypatch.setattr(fugle, "SDK", trade)
+    monkeypatch.setattr(esun.EsunAccount, "check_version", Mock())
+    monkeypatch.setattr(fugle.requests, "get", Mock(side_effect=AssertionError))
+    monkeypatch.setitem(
+        sys.modules, "esun_marketdata", types.SimpleNamespace(EsunMarketdata=market)
+    )
+    intraday = market.return_value.rest_client.stock.intraday
+    intraday.quote.return_value = {
+        "symbol": "2330",
+        "referencePrice": 90,
+        "bids": [{"price": 89, "size": 2}],
+        "asks": [{"price": 91, "size": 1}],
+    }
+    row = {"price": 91, "time": "09:00:00.000000", "size": 1}
+    intraday.trades.side_effect = [
+        {"data": [dict(row, serial=i) for i in range(500)]},
+        {"data": []},
+    ]
+
+    account = esun.EsunAccount()
+    market.assert_not_called()
+    assert account.get_stocks(["2330"])["2330"].close == 90
+    assert account.get_bidask_snapshot(["2330"])["2330"].bid_prices == [89]
+    assert len(account.backfill_ticks(["2330"])["2330"]) == 500
+    market.assert_called_once_with(trade.call_args.args[0])
+    market.return_value.login.assert_called_once_with()
+    assert intraday.quote.call_args_list == [call(symbol="2330")] * 3
+    assert intraday.trades.call_args_list == [
+        call(symbol="2330", limit=500, offset=0),
+        call(symbol="2330", limit=500, offset=500),
+    ]
+    fugle.requests.get.assert_not_called()
