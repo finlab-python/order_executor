@@ -108,19 +108,14 @@ acc = SchwabAccount()
 E.SUN Securities, for Taiwan stocks.
 
 1. Follow the [config tutorial](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/trading/quick-start/) to obtain the config file.
-2. Log in to the [E.SUN Securities API](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/key/) to get the market data Token.
-3. Install the package, set the variables and connect:
-
-```bash
-pip install esun-trade
-```
+2. Download and install the `esun_trade` and `esun_marketdata` Python wheels for your platform from [E.SUN](https://www.esunsec.com.tw/trading-platforms/api-trading/docs/download/download-sdk/). Both SDKs use the same config file.
+3. Set the variables below. For SDK quotes, leave `market_api_key`, `ESUN_MARKET_API_KEY` and `FUGLE_MARKET_API_KEY` unset. Providing a market key selects the legacy Fugle REST API.
 
 ```python
 from finlab.online.esun_account import EsunAccount
 import os
 
 os.environ['ESUN_CONFIG_PATH'] = 'path to config.ini.example'
-os.environ['ESUN_MARKET_API_KEY'] = 'E.SUN market API Token'
 os.environ['ESUN_ACCOUNT_PASSWORD'] = 'E.SUN account password'
 os.environ['ESUN_CERT_PASSWORD'] = 'E.SUN certificate password'
 
@@ -405,7 +400,6 @@ from finlab.online.esun_account import EsunAccount
 # Check E.SUN Securities environment variables
 required_vars = [
     'ESUN_CONFIG_PATH',
-    'ESUN_MARKET_API_KEY',
     'ESUN_ACCOUNT_PASSWORD',
     'ESUN_CERT_PASSWORD',
 ]
