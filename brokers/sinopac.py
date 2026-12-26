@@ -125,6 +125,7 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
     # shioaji < 1.7 only: whether the one-time on-demand contract download ran.
     _contracts_fetched = False
 
+    # 類別預設值：不經 __init__ 建立的帳戶（例如測試）一律視為正式環境
     simulation = False
 
     def __init__(

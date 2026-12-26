@@ -6,10 +6,10 @@ from types import SimpleNamespace as NS
 from typing import Any
 
 import pytest
-from finlab_online.core.account import TWOrderPlan, TWSession
 from finlab_online.core.executor import OrderExecutor
 from finlab_online.core.position import Position
 
+from ..utils.mock_helpers import patch_utc_host_clock
 from .test_sinopac_realtime_unit import (
     _FakeShioaji,
     _import_sinopac_module_with_fake_sdk,
@@ -37,7 +37,7 @@ class _Api(_FakeShioaji):
 
     def list_trades(self) -> list[Any]:
         return [
-            NS(contract=contract, order=NS(**{**vars(order), "daytrade_short": False}),
+            NS(contract=contract, order=order,
                status=NS(id="order-1", status="Filled", deal_quantity=order.quantity,
                          modified_price=0, order_datetime=None))
             for contract, order in self.placed_orders
@@ -57,12 +57,10 @@ def module(monkeypatch: Any, tmp_path: Any) -> Any:
         "CERT_PASSWORD": "pw", "CERT_PATH": str(cert),
     }.items():  # fmt: skip
         monkeypatch.setenv(f"SHIOAJI_{key}", value)
-    cls = module.SinopacAccount
-    monkeypatch.setattr(cls, "get_price_info", lambda self: {"2330": {}})
     monkeypatch.setattr(
-        cls, "_plan_order", lambda *a, **k: TWOrderPlan(TWSession.COMMON, "Common")
+        module.SinopacAccount, "get_price_info", lambda self: {"2330": {}}
     )
-    monkeypatch.setattr(OrderExecutor, "_order_price", lambda self, sid, last, *a: last)
+    patch_utc_host_clock(monkeypatch, module, (2, 0, 0))  # 台北 10:00，盤中
     return module
 
 
