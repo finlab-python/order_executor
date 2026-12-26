@@ -667,6 +667,44 @@ Run the whole workflow daily with `view_only=True` for 1-2 weeks, and confirm th
 order_executor.create_orders(view_only=True)
 ```
 
+### Practice with a SinoPac simulation account (Taiwan)
+
+A preview sends nothing. To also check round-lot orders, price changes, cancellations, order reports and positions, send the orders to SinoPac's simulation environment. This needs `finlab-online` 1.4.0 or later.
+
+1. On SinoPac's [API management page](https://www.sinotrade.com.tw/newweb/PythonAPIKey/), create a separate key for simulation: tick market data (行情／資料), account (帳務) and trading (交易), and **leave production (正式環境) unticked**. That key cannot be used in production even by mistake.
+2. Store it under different variable names from your production key, pass it explicitly and add `simulation=True`. No certificate is needed, and a production certificate set up on the machine is not read.
+
+```python
+import os
+from finlab.online.order_executor import OrderExecutor, Position
+from finlab.online.sinopac_account import SinopacAccount
+
+# Set SINOPAC_SIM_API_KEY and SINOPAC_SIM_SECRET_KEY outside the code (any names work)
+acc = SinopacAccount(
+    api_key=os.environ['SINOPAC_SIM_API_KEY'],
+    secret_key=os.environ['SINOPAC_SIM_SECRET_KEY'],
+    simulation=True,
+)
+
+# report comes from your Taiwan strategy's sim(...); set the total fund yourself (TWD)
+position = Position.from_report(report, fund=1_000_000)
+order_executor = OrderExecutor(position, account=acc)
+
+order_executor.create_orders(view_only=True)  # preview only
+order_executor.create_orders()                # sent to the simulation environment
+
+print(acc.get_orders())    # orders and fills
+print(acc.get_position())  # positions in the simulation account
+```
+
+Write `simulation=True` on every run; without it the account connects to production. A failed simulation login raises an error and never falls back to production.
+
+Limits, from [SinoPac's simulation guide](https://sinotrade.github.io/zh/tutor/simulation/):
+
+- Odd lots and emerging-board stocks are not supported. Odd-lot quantities are skipped with a warning and never rounded up to a full lot. Use the default round-lot conversion of `from_report`; a stock whose share of the fund is below one lot gets no order.
+- Cash and settlement queries are not provided, so `get_cash()`, `get_settlement()` and `get_total_balance()` raise an error. Set the total fund yourself.
+- A simulated fill does not mean the same price and quantity would fill in production.
+
 ### Schedule a daily run
 
 ```python

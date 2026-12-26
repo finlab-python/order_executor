@@ -776,7 +776,50 @@ position = Position.from_report(report, fund=30000, odd_lot=True)
 
 ### 先用模擬帳戶測試
 
-大多數券商提供模擬帳戶，建議先測試 1-2 週，確認所有流程正常後再使用真實帳戶。
+建議先測試 1-2 週，確認所有流程正常後再使用真實帳戶。預覽和模擬帳戶驗證的事情不同：
+
+| 做法 | 會送出委託嗎 | 能驗證什麼 |
+|------|------|------|
+| `create_orders(view_only=True)` | 不會 | 目標部位換算出的委託對不對 |
+| 永豐模擬環境 `SinopacAccount(simulation=True)` | 送到永豐的模擬環境 | 整股委託、改價、刪單、委託回報與部位查詢 |
+
+#### 永豐模擬帳戶（台股）
+
+需要 `finlab-online` 1.4.0 以上。
+
+1. 到永豐理財網的 [API 管理頁面](https://www.sinotrade.com.tw/newweb/PythonAPIKey/)另外新增一把模擬專用的金鑰：勾選「行情／資料」「帳務」「交易」，**不要勾「正式環境」**。這把金鑰就算用錯地方也不能在正式環境使用。
+2. 把它存成和正式金鑰不同名字的環境變數，明確傳入，並加上 `simulation=True`。模擬環境不需要憑證，電腦上設好的正式憑證也不會被讀取。
+
+```python
+import os
+from finlab.online.order_executor import OrderExecutor, Position
+from finlab.online.sinopac_account import SinopacAccount
+
+# 在程式以外設定 SINOPAC_SIM_API_KEY、SINOPAC_SIM_SECRET_KEY（名稱自訂）
+acc = SinopacAccount(
+    api_key=os.environ['SINOPAC_SIM_API_KEY'],
+    secret_key=os.environ['SINOPAC_SIM_SECRET_KEY'],
+    simulation=True,
+)
+
+# report 是策略 sim(...) 的回測報告；總資金自己指定
+position = Position.from_report(report, fund=1000000)
+order_executor = OrderExecutor(position, account=acc)
+
+order_executor.create_orders(view_only=True)  # 只預覽
+order_executor.create_orders()                # 送到模擬環境
+
+print(acc.get_orders())    # 委託與成交回報
+print(acc.get_position())  # 模擬帳戶的部位
+```
+
+每次執行都要寫 `simulation=True`，沒寫就是連正式環境。模擬登入失敗會直接報錯，不會改連正式環境。
+
+依[永豐的模擬環境說明](https://sinotrade.github.io/zh/tutor/simulation/)，有這些限制：
+
+- 不支援零股與興櫃。目標部位的零股會略過並印出警告，不會湊成整張；請用 `from_report` 預設的整股換算，資金太小、買不到一張的股票不會有委託。
+- 沒有提供現金與交割款查詢，`get_cash()`、`get_settlement()`、`get_total_balance()` 會報錯，總資金請自己指定。
+- 模擬成交不代表正式環境會以同樣的價格、數量成交。
 
 ### 設定每日下單排程
 
