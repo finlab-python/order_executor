@@ -81,15 +81,19 @@ def _login(
     secret_key = (
         secret_key or os.getenv("SHIOAJI_SECRET_KEY") or os.getenv("SHIOAJI_API_SECRET")
     )
-    certificate_password = certificate_password or os.getenv("SHIOAJI_CERT_PASSWORD")
-    certificate_path = certificate_path or os.getenv("SHIOAJI_CERT_PATH")
-    certificate_person_id = certificate_person_id or os.getenv("SHIOAJI_CERT_PERSON_ID")
 
     if api_key is None:
         raise ValueError("api_key must be provided and not None.")
     if secret_key is None:
         raise ValueError("secret_key must be provided and not None.")
     if not simulation:
+        certificate_password = certificate_password or os.getenv(
+            "SHIOAJI_CERT_PASSWORD"
+        )
+        certificate_path = certificate_path or os.getenv("SHIOAJI_CERT_PATH")
+        certificate_person_id = certificate_person_id or os.getenv(
+            "SHIOAJI_CERT_PERSON_ID"
+        )
         if certificate_person_id is None:
             raise ValueError("certificate_person_id must be provided and not None.")
         if certificate_password is None:
@@ -121,6 +125,9 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
     # shioaji < 1.7 only: whether the one-time on-demand contract download ran.
     _contracts_fetched = False
 
+    # 類別預設值：不經 __init__ 建立的帳戶（例如測試）一律視為正式環境
+    simulation = False
+
     def __init__(
         self,
         api_key: str | None = None,
@@ -128,14 +135,17 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         certificate_person_id: str | None = None,
         certificate_password: str | None = None,
         certificate_path: str | None = None,
+        simulation: bool = False,
     ) -> None:
-
+        """simulation=True 連永豐模擬環境：不讀憑證、不送零股，也查不到現金與交割款"""
+        self.simulation = simulation
         self.api, self.accounts = _login(
             api_key,
             secret_key,
             certificate_person_id,
             certificate_password,
             certificate_path,
+            simulation,
         )
         self.trades: dict[str, SJTrade] = {}
 
@@ -527,6 +537,11 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         best_price_limit: bool = False,
         order_cond: OrderCondition = OrderCondition.CASH,
     ) -> str:
+        if self.simulation and odd_lot:
+            logger.warning(
+                f"create_order: 永豐模擬環境不支援零股，{stock_id} 的 {quantity} 股不送單"
+            )
+            return ""
 
         contract = self._get_contract(stock_id)
         pinfo = self.get_price_info()
@@ -752,6 +767,7 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         return {s.code: snapshot_to_stock(s) for s in snapshots}
 
     def get_total_balance(self) -> int:
+        self._require_production_balance()
 
         if self.api.stock_account is None:
             raise ValueError(
@@ -785,7 +801,15 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
             + self.get_cash()
         )
 
+    def _require_production_balance(self) -> None:
+        if self.simulation:
+            raise NotImplementedError(
+                "永豐模擬環境沒有提供現金與交割款查詢，請自行指定總資金"
+                "（例如 Position.from_report(report, fund=1000000)）"
+            )
+
     def get_cash(self) -> int:
+        self._require_production_balance()
         balance = self.api.account_balance()
         # 查詢失敗時 SDK 回傳 acc_balance=0 並把原因寫在 errmsg
         if getattr(balance, "errmsg", ""):
@@ -793,6 +817,7 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         return int(balance.acc_balance)
 
     def get_settlement(self) -> int:
+        self._require_production_balance()
 
         if self.api.stock_account is None:
             raise ValueError(
