@@ -367,14 +367,13 @@ class OrderExecutor:
             try:
                 if isinstance(o["quantity"], str):
                     o = {**o, "quantity": Decimal(o["quantity"])}
-                valid = bool(resolve_position_entry_symbol(o)) and math.isfinite(
-                    o["quantity"]
-                )
                 OrderCondition(o["order_condition"])
+                if not (
+                    resolve_position_entry_symbol(o) and math.isfinite(o["quantity"])
+                ):
+                    raise ValueError("empty symbol or non-finite quantity")
             except (KeyError, TypeError, ValueError, ArithmeticError) as e:
                 raise ValueError(f"Invalid order: {order!r}") from e
-            if not valid:
-                raise ValueError(f"Invalid order: {order!r}")
             ret.append(o)
         return ret
 
@@ -663,11 +662,13 @@ class OrderExecutor:
         """每檔股票、每種交易條件的現有、目標與委託數量，委託與 `generate_orders` 相同"""
 
         def totals(position: Position) -> dict[tuple[str, OrderCondition], Any]:
-            ret: dict[tuple[str, OrderCondition], Any] = {}
-            for p in position:
-                key = (self._symbol(p), p["order_condition"])
-                ret[key] = ret.get(key, 0) + p["quantity"]
-            return ret
+            return {
+                (sid, oc): quantity
+                for oc in OrderCondition
+                for sid, quantity in position.sum_stock_quantity(
+                    position.position, oc
+                ).items()
+            }
 
         target, current, orders = map(totals, self._position_difference())
         # 現沖先賣只成交一部分時，部位以現股比對、委託仍是現沖先賣，併成同一列
