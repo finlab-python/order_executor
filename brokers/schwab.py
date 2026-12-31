@@ -269,7 +269,7 @@ class SchwabAccount(Account):
                 )
             except Exception as e:
                 raise RuntimeError(
-                    f"原單已取消，但 {quantity} 股以 {price} 重下失敗，請手動補單：{e}"
+                    f"原單已取消，但 {quantity} 股以 {price} 重下失敗，請先確認委託與成交，再手動補單：{e}"
                 ) from e
         except Exception as e:
             logger.error(f"更新訂單 {order_id} 時發生錯誤: {e}")
@@ -569,7 +569,7 @@ def _lost_on_reprice(trade: dict[str, Any]) -> str:
     asset_type = legs[0]["instrument"].get("assetType", "EQUITY")
     checks = {
         "orderType": trade["orderType"] == "LIMIT",
-        "status": trade["status"] != "AWAITING_CONDITION",
+        "status": not trade["status"].startswith("AWAITING_"),
         "duration": trade.get("duration", "DAY") == "DAY",
         "session": trade.get("session", "NORMAL") == "NORMAL",
         "orderStrategyType": trade.get("orderStrategyType", "SINGLE") == "SINGLE",

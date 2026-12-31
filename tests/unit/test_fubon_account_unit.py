@@ -413,7 +413,7 @@ class TestFubonAccountCreateFinlabOrder(MockTestCase, AccountTestMixin):
             price=580.0,
             after_qty=2000,
             filled_qty=1000,
-            status=40,  # 部分成交
+            status=10,  # 部分成交
             order_type=OrderType.Stock,
             date="2023/10/12",
             last_time="14:05:12.085",

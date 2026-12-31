@@ -131,6 +131,7 @@ def test_get_orders_skips_oco_keeps_others(monkeypatch: Any) -> None:
         {"orderType": "STOP", "stopPrice": 90.0},
         {"duration": "GOOD_TILL_CANCEL"},
         {"session": "AM"},
+        {"status": "AWAITING_RELEASE_TIME"},
         {"orderStrategyType": "TRIGGER"},
         {"orderLegCollection": [{"instruction": "SELL_SHORT", "instrument": {"symbol": "AAPL"}}]},
         {"orderLegCollection": [
@@ -146,10 +147,11 @@ def test_reprice_keeps_orders_whose_terms_would_be_lost(
     account = _account(monkeypatch)
     client = account.client
     client.order = {**client.order, **fields}
-    client.orders = _response(200, [client.order])
+    original = client.order
+    client.orders = _response(200, [original])
     account.get_stocks = lambda ids: {"AAPL": types.SimpleNamespace(close=105.0)}
     OrderExecutor({}, account).update_order_price()
-    assert (client.order["status"], client.placed) == ("WORKING", [])
+    assert (client.order, client.placed) == (original, [])
     assert "保留原單" in caplog.text
     assert list(account.get_orders()) == [1]
 

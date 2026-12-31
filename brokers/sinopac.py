@@ -651,7 +651,7 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
                 # cancel_quantity is cumulative (shares), so earlier reductions
                 # must not be re-placed; read it before the SDK updates the trade.
                 reduced = trade.status.cancel_quantity or 0
-                cancelled = self._cancel(order_id)
+                cancelled = self.api.cancel_order(trade)
                 if _cancel_failed(cancelled):
                     logging.warning(
                         f"update_order: Cannot cancel order {order_id}: {cancelled.status.msg}"

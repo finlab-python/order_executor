@@ -1443,7 +1443,7 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
             # 原委託已刪除，不能只記 log 讓人以為改價成功
             raise ValueError(
                 f"update_order: 零股委託單 {order_id} 已刪除，但 {qty} 股以新價格 {price} "
-                "重下失敗，請手動補單"
+                "重下失敗，請先確認委託與成交，再手動補單"
             )
         logging.info(f"已以新價格 {price} 重新創建零股委託單 {order.stock_id}")
 

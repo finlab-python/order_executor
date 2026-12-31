@@ -475,7 +475,7 @@ class BinanceAccount(Account):
         )
         if not placed or "orderId" not in placed:
             raise RuntimeError(
-                f"update_order: 委託 {order_id} 已取消，但 {wanted} 以 {price} 重下失敗，請手動補單"
+                f"update_order: 委託 {order_id} 已取消，但 {wanted} 以 {price} 重下失敗，請先確認委託與成交，再手動補單"
             )
 
     def _cancel_and_confirm(self, symbol: str, broker_id: str) -> dict[str, Any]:
