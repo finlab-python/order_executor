@@ -208,35 +208,8 @@ class OrderExecutor:
             )
         return entries
 
-    def generate_orders(
-        self,
-        progress: float = 1,
-        progress_precision: int | None = 0,
-        as_entries: bool | None = None,
-        quantity_type: str = "decimal",
-        _internal: bool = False,
-    ) -> list[dict[str, Any]] | list[Any]:
-        """
-        Generate orders based on the difference between target position and present position.
-
-        Returns:
-        orders (dict): Orders to be executed.
-        """
-
-        strict_mode = is_typed_strict_mode()
-
-        if strict_mode and not _internal:
-            if as_entries is False:
-                raise ValueError(
-                    "strict mode requires typed output; use as_entries=True or generate_order_entries()"
-                )
-            if as_entries is None:
-                as_entries = True
-
-        if as_entries is None:
-            as_entries = False
-
-        self._validate_progress(progress, progress_precision)
+    def _position_difference(self) -> tuple[Position, Position, Position]:
+        """目標、現有部位與兩者差額；下單與預覽共用，帳戶只查一次"""
         target_position = self._account_target_position()
 
         present_position = self.account.get_position()
@@ -302,20 +275,63 @@ class OrderExecutor:
                 and o["quantity"] < 0
             ):
                 o["order_condition"] = OrderCondition.DAY_TRADING_SHORT
+        return target_position, present_position, orders
+
+    def generate_orders(
+        self,
+        progress: float = 1,
+        progress_precision: int | None = 0,
+        as_entries: bool | None = None,
+        quantity_type: str = "decimal",
+        _internal: bool = False,
+    ) -> list[dict[str, Any]] | list[Any]:
+        """
+        Generate orders based on the difference between target position and present position.
+
+        Returns:
+        orders (dict): Orders to be executed.
+        """
+
+        strict_mode = is_typed_strict_mode()
+
+        if strict_mode and not _internal:
+            if as_entries is False:
+                raise ValueError(
+                    "strict mode requires typed output; use as_entries=True or generate_order_entries()"
+                )
+            if as_entries is None:
+                as_entries = True
+
+        if as_entries is None:
+            as_entries = False
+
+        self._validate_progress(progress, progress_precision)
+        _, _, orders = self._position_difference()
         if progress != 1:
 
-            def scale(quantity: float) -> float:
+            def scale(quantity: float, order_condition: OrderCondition) -> float:
                 scaled = round(quantity * progress, progress_precision)
                 # 進位後超過剩餘差額（例如差 0.8 張進位成 1 張）時改往零捨去；
                 # 容差避免 1.4 - 0.4 = 0.9999999999999999 這類浮點誤差把整張捨掉
                 if abs(scaled) - abs(quantity) > 1e-9:
                     unit = 10**progress_precision
                     scaled = math.trunc(quantity * progress * unit) / unit
+                # 零股不能融資融券，分批後的零頭留到下一輪；拆整股與零股下單的是台股帳戶
+                if (
+                    order_condition
+                    in (OrderCondition.MARGIN_TRADING, OrderCondition.SHORT_SELLING)
+                    and scaled % 1
+                    and self.account.sep_odd_lot_order()
+                ):
+                    scaled = float(math.trunc(scaled))
                 return scaled
 
             orders = Position.from_list(
                 [
-                    {**o, "quantity": scale(float(o["quantity"]))}
+                    {
+                        **o,
+                        "quantity": scale(float(o["quantity"]), o["order_condition"]),
+                    }
                     for o in orders.position
                 ]
             )
@@ -338,9 +354,33 @@ class OrderExecutor:
             quantity_type=quantity_type,
         )
 
+    @staticmethod
+    def _executable_orders(orders: list[Any]) -> list[dict[str, Any]]:
+        """把 dict 或 OrderEntry 轉成可下單的 dict，有一筆不合法就報錯"""
+        ret = []
+        for order in orders:
+            o = (
+                order
+                if isinstance(order, dict)
+                else Position._entry_to_position_dict(order)
+            )
+            try:
+                if isinstance(o["quantity"], str):
+                    o = {**o, "quantity": Decimal(o["quantity"])}
+                valid = bool(resolve_position_entry_symbol(o)) and math.isfinite(
+                    o["quantity"]
+                )
+                OrderCondition(o["order_condition"])
+            except (KeyError, TypeError, ValueError, ArithmeticError) as e:
+                raise ValueError(f"Invalid order: {order!r}") from e
+            if not valid:
+                raise ValueError(f"Invalid order: {order!r}")
+            ret.append(o)
+        return ret
+
     def execute_orders(
         self,
-        orders: list[dict[str, Any]],
+        orders: list[Any],
         market_order: bool = False,
         best_price_limit: bool = False,
         view_only: bool = False,
@@ -353,7 +393,7 @@ class OrderExecutor:
         預設以該商品最後一筆成交價設定為限價來下單
 
         Attributes:
-            orders (list): 欲下單的部位，通常是由 `self.generate_orders` 產生。
+            orders (list): 欲下單的部位（dict 或 OrderEntry），通常是由 `self.generate_orders` 產生。
             market_order (bool): 以類市價盡量即刻成交：所有買單掛漲停價，所有賣單掛跌停價
             best_price_limit (bool): 掛芭樂價：所有買單掛跌停價，所有賣單掛漲停價
             view_only (bool): 預設為 False，會實際下單。若設為 True，不會下單，只會回傳欲執行的委託單資料(dict)
@@ -365,6 +405,9 @@ class OrderExecutor:
         self._validate_execute_args(
             market_order, best_price_limit, extra_bid_pct, buy_only, sell_only
         )
+
+        # 先確認每一筆都能下單，再撤舊單
+        orders = self._executable_orders(orders)
 
         if cancel_orders and not view_only:
             self.cancel_orders()
@@ -474,6 +517,11 @@ class OrderExecutor:
                         best_price_limit=best_price_limit,
                     )
             else:
+                # 幣安用 Decimal 對齊下單單位，其他券商的 SDK 收 float
+                if isinstance(quantity, Decimal) and not hasattr(
+                    self.account, "base_currency"
+                ):
+                    quantity = float(quantity)
                 self.account.create_order(
                     action=action,
                     stock_id=sid,
@@ -507,7 +555,7 @@ class OrderExecutor:
             extra_bid_pct (float): 以該百分比值乘以價格進行追價下單，如設定為 0.05 時，將以當前價的 +(-)5% 的限價進買入(賣出)，也就是更有機會可以成交，但是成交價格可能不理想；
                 假如設定為 -0.05 時，將以當前價的 -(+)5% 進行買入賣出，也就是限價單將不會立即成交，然而假如成交後，價格比較理想。參數有效範圍為 -0.1 到 0.1 內。
             progress (float): 進度，預設為 1，即全部下單。若設定為 0.5，則只下一半的單。
-            progress_precision (int): 進度的精度，預設為 0，即只下整數張。若設定為 1，則下到 0.1 張。
+            progress_precision (int): 進度的精度，預設為 0，即只下整數張。若設定為 1，則下到 0.1 張。台股融資融券只下整張，零頭留到下一輪。
             buy_only (bool): 若設為 True，只下買單
             sell_only (bool): 若設為 True，只下賣單
         """
@@ -612,49 +660,35 @@ class OrderExecutor:
         return prices.clamp(price) if prices else price
 
     def get_order_info(self) -> list[dict[str, Any]]:
+        """每檔股票、每種交易條件的現有、目標與委託數量，委託與 `generate_orders` 相同"""
 
-        def calc_order_info(oe: OrderExecutor) -> dict[str, list[dict[str, Any]]]:
-            target = oe.target_position
-            current = oe.account.get_position()
-            return {
-                "target": target.to_list(),
-                "current": current.to_list(),
-                "orders": (target - current).to_list(),
+        def totals(position: Position) -> dict[tuple[str, OrderCondition], Any]:
+            ret: dict[tuple[str, OrderCondition], Any] = {}
+            for p in position:
+                key = (self._symbol(p), p["order_condition"])
+                ret[key] = ret.get(key, 0) + p["quantity"]
+            return ret
+
+        target, current, orders = map(totals, self._position_difference())
+        # 現沖先賣只成交一部分時，部位以現股比對、委託仍是現沖先賣，併成同一列
+        for sid, oc in orders.keys() - target.keys() - current.keys():
+            for quantities in (target, current):
+                quantities[sid, oc] = quantities.pop((sid, OrderCondition.CASH), 0)
+
+        keys = sorted(target.keys() | current.keys())
+        stocks = self.account.get_stocks(list({sid for sid, _ in keys}))
+
+        order_info: list[dict[str, Any]] = [
+            {
+                "price": stocks[sid].close,
+                "current_qty": float(current.get((sid, oc), 0)),
+                "target_qty": float(target.get((sid, oc), 0)),
+                "order_qty": float(orders.get((sid, oc), 0)),
+                "symbol": sid,
+                "order_condition": str(oc),
             }
-
-        def get_symbols(orders: list[dict[str, Any]]) -> list[tuple[str, str]]:
-            return [(self._symbol(o), str(o["order_condition"])) for o in orders]
-
-        def find_symbols(orders: list[dict[str, Any]], symbol: str) -> dict[str, Any]:
-            ret = [o for o in orders if self._symbol(o) == symbol]
-            if len(ret) == 0:
-                return {
-                    "quantity": 0,
-                    "symbol": symbol[0],
-                    "order_condition": symbol[1],
-                }
-            return ret[0]
-
-        orders = calc_order_info(self)
-        symbols = sorted(
-            set(get_symbols(orders["target"]) + get_symbols(orders["current"]))
-        )
-        stocks = self.account.get_stocks(list({s[0] for s in symbols}))
-
-        order_info: list[dict[str, Any]] = []
-        for s in symbols:
-            pqty = float(find_symbols(orders["current"], s[0])["quantity"])
-            tqty = float(find_symbols(orders["target"], s[0])["quantity"])
-            order_info.append(
-                {
-                    "price": stocks[s[0]].close,
-                    "current_qty": pqty,
-                    "target_qty": tqty,
-                    "order_qty": tqty - pqty,
-                    "symbol": s[0],
-                    "order_condition": s[1],
-                }
-            )
+            for sid, oc in keys
+        ]
 
         return sorted(
             order_info, key=lambda x: x["order_qty"] * x["price"], reverse=True
