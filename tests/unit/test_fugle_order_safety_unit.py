@@ -182,3 +182,63 @@ def test_odd_lot_price_update_after_cancel_ack(
     assert [(o["quantity"], o["price"]) for o in placed] == ([] if place_fails else [(200, 510)])
     assert ("需手動重下" in caplog.text) == place_fails
     assert [u.status.name for u in updates] == (["CANCEL"] if realtime else [])
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+@pytest.mark.parametrize(
+    "during, after, expected",
+    [
+        (["cancel"], [], [200]),  # 刪單返回前回報就到
+        (["cancel"], ["cancel"], [200]),  # 重複回報只重掛一次
+        ([], ["open", "cancel", "cancel"], [200]),  # 先來一筆還沒取消的回報
+        (["open"], ["cancel"], [200]),
+        (["reject"], ["cancel"], []),  # 刪單被拒，之後手動刪單也不重掛
+        (["raise"], ["cancel"], []),
+        ([], ["reject", "cancel"], []),
+        ([], ["filled", "cancel"], []),
+        ([], ["stale"], []),  # 回報已取消，明細沒有新取消的股數
+        ([], ["user_cancel", "cancel"], []),  # 改價後使用者自己刪單
+    ],
+)
+def test_odd_lot_reprice_report_order(
+    monkeypatch: Any, tmp_path: Any, realtime: bool, during: list, after: list, expected: list
+) -> None:
+    fugle = _import_fugle(monkeypatch)
+    handlers: dict[str, Any] = {}
+    results, placed = [_row()], []
+    cancelled = {"cel_qty": 0.2, "cel_qty_share": 200, "celable": "2"}
+    rows = {"open": {}, "cancel": cancelled, "stale": cancelled, "reject": {"err_code": "00001234"},
+            "filled": {"mat_qty": 0.3, "mat_qty_share": 300, "celable": "2"}}
+
+    def report(event: str) -> None:
+        if event == "raise":
+            raise ValueError("刪單失敗")
+        if event == "user_cancel":
+            return account.cancel_order("B1")
+        if event == "cancel":
+            results[0] = _row(**cancelled)
+        handlers["order"]({**_row(**rows[event]), "kind": "ACK"})
+
+    def cancel_order(o: dict) -> None:
+        while during:
+            report(during.pop(0))
+
+    during = list(during)
+    sdk = types.SimpleNamespace(
+        login=lambda: None, connect_websocket=lambda: None, get_order_results=lambda: results,
+        on=lambda name: lambda f: handlers.__setitem__(name, f), cancel_order=cancel_order,
+        place_order=lambda o: placed.append(o) or {"ord_no": "B2"})
+    monkeypatch.setattr(fugle, "SDK", lambda config: sdk)
+    monkeypatch.setattr(fugle.FugleAccount, "check_version", classmethod(lambda cls: None))
+    (tmp_path / "config.ini").write_text("[User]\nAccount = 9999999\n")
+    account = fugle.FugleAccount(config_path=str(tmp_path / "config.ini"))
+    if realtime:
+        account.connect_realtime()
+    account.get_orders()
+
+    account.update_order("B1", price=510)
+    for event in after:
+        report(event)
+
+    assert [o["quantity"] for o in placed] == expected
+    assert fugle.callbacks == {}
