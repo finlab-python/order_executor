@@ -192,6 +192,100 @@ class TestOrderExecutorUnit(MockTestCase, AccountTestMixin):
                 orders = oe.generate_orders(progress=progress)
                 self.assertEqual(orders[0]["quantity"], expected)
 
+    def test_generate_orders_progress_keeps_credit_in_whole_lots(self) -> None:
+        """台股分批後融資融券只留整張；現股零股與非台股帳戶照舊"""
+        long, short = {"margin_trading": True}, {"short_selling": True}
+        # (拆整零股的台股帳戶, 現有部位, 目標部位, 部位條件, 預期下單量)
+        for tw, present, target, condition, expected in [
+            (True, {}, {"2330": 3}, long, 1),
+            (True, {"2330": 3}, {}, long, -1),
+            (True, {}, {"2330": -3}, short, -1),
+            (True, {"2330": -3}, {}, short, 1),
+            (True, {}, {"2330": 1}, long, 0),
+            (True, {}, {"2330": 3}, {}, 1.5),
+            (False, {}, {"AAPL": 3}, long, 1.5),
+        ]:
+            with self.subTest(tw=tw, present=present, target=target):
+                self.mock_account.sep_odd_lot_order.return_value = tw
+                self.mock_account.get_position.return_value = Position(
+                    present, **condition
+                )
+                oe = OrderExecutor(Position(target, **condition), self.mock_account)
+                orders = oe.generate_orders(progress=0.5, progress_precision=1)
+                self.assertEqual([o["quantity"] for o in orders], [expected])
+
+    def test_get_order_info_matches_generated_orders(self) -> None:
+        """預覽依代號與交易條件合計，方向和數量與實際委託相同，帳戶只查一次"""
+
+        def mix(cash: float, margin: float) -> Position:
+            return Position({"2330": cash}) + Position(
+                {"2330": margin}, margin_trading=True
+            )
+
+        split = Position.from_list(mix(1, 0).position * 2 + mix(0, 2).position)
+        dts = Position({"2330": -2}, day_trading_short=True)
+        dtl = Position({"2330": 1}, day_trading_long=True)
+        self.mock_account.get_stocks.return_value = {"2330": Mock(close=100)}
+        # (現有部位, 目標部位, 預期 (現有, 目標, 委託))
+        for present, target, expected in [
+            (mix(1, 3), mix(2, 2), [(1, 2, 1), (3, 2, -1)]),
+            (mix(1, 3), split, [(1, 2, 1), (3, 2, -1)]),
+            (Position({"2330": -1}), dts, [(-1, -2, -1)]),
+            (Position({"2330": 1}), dtl, [(1, 1, 0)]),
+        ]:
+            with self.subTest(present=present, target=target):
+                self.mock_account.get_position.return_value = present
+                oe = OrderExecutor(target, self.mock_account)
+                self.mock_account.get_position.reset_mock()
+                info = oe.get_order_info()
+                self.mock_account.get_position.assert_called_once()
+                self.assertEqual(
+                    [(i["current_qty"], i["target_qty"], i["order_qty"]) for i in info],
+                    expected,
+                )
+                self.assertCountEqual(
+                    [
+                        (i["order_condition"], i["order_qty"])
+                        for i in info
+                        if i["order_qty"]
+                    ],
+                    [
+                        (str(o["order_condition"]), o["quantity"])
+                        for o in oe.generate_orders()
+                    ],
+                )
+
+    def test_execute_orders_typed_entries_and_invalid_orders(self) -> None:
+        """OrderEntry 可直接下單；有任何一筆不合法時不撤舊單"""
+        old = Mock(status=OrderStatus.NEW, action=Action.BUY)
+        self.mock_account.get_orders.return_value = {"old": old}
+        self.mock_account.get_stocks.return_value = {"2330": Mock(close=100)}
+        oe = OrderExecutor({"2330": 1}, self.mock_account)
+        good = {"stock_id": "2330", "quantity": 1, "order_condition": 1}
+        for bad in [
+            object(),
+            {**good, "stock_id": ""},
+            {**good, "quantity": float("nan")},
+            {**good, "quantity": "abc"},
+            {**good, "order_condition": "CASH"},
+            {"stock_id": "2330", "quantity": 1},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
+                oe.execute_orders([good, bad])
+        self.mock_account.cancel_order.assert_not_called()
+        self.mock_account.create_order.assert_not_called()
+
+        # 不拆零股的券商（例如嘉信）收 float，Decimal 不能轉成 JSON
+        for sep_odd_lot in (True, False):
+            self.mock_account.sep_odd_lot_order.return_value = sep_odd_lot
+            for quantity_type in ("decimal", "float", "string"):
+                with patch.dict("os.environ", {"FINLAB_TYPED_STRICT": "1"}):
+                    oe.execute_orders(oe.generate_orders(quantity_type=quantity_type))
+                sent = self.mock_account.create_order.call_args.kwargs["quantity"]
+                self.assertEqual(sent, 1)
+                self.assertNotIsInstance(sent, Decimal)
+        self.mock_account.cancel_order.assert_called_with("old")
+
     def test_generate_orders_day_trading_long_filled_as_cash(self) -> None:
         """現沖先買成交後券商回報成現股，盤中再同步不再一賣一買"""
         target = Position({"2330": 1}, day_trading_long=True)
