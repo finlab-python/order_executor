@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from finlab_online.core.enums import Action, OrderCondition
+from finlab_online.core.enums import Action, OrderCondition, OrderStatus
 
 from ..fixtures.fubon_mocks import import_fubon_module_with_fake_sdk
 from ..utils.mock_helpers import patch_utc_host_clock
@@ -274,7 +274,9 @@ def test_odd_lot_reprice_uses_remaining_quantity(
     )
     account.sdk.stock.get_order_results = lambda acc: _ok([order])
     account.sdk.stock.make_modify_quantity_obj = lambda o, q: q
-    account.sdk.stock.modify_quantity = lambda acc, obj: OK
+    account.sdk.stock.modify_quantity = lambda acc, obj: (
+        order.__dict__.update(status=40, after_qty=100) or OK
+    )
     if reorder_ok:
         placed = _capture_orders(account)
         account.update_order("S1", price=1005.0)
@@ -283,6 +285,25 @@ def test_odd_lot_reprice_uses_remaining_quantity(
         account.sdk.stock.place_order = lambda acc, order: RATE_LIMITED
         with pytest.raises(ValueError):
             account.update_order("S1", price=1005.0)
+
+
+def test_odd_lot_reprice_with_quantity_is_rejected_before_cancelling(
+    monkeypatch: Any,
+) -> None:
+    _, account = _load(monkeypatch)
+    order = _order_result(market_type="IntradayOdd", quantity=500, after_qty=300)
+    account.sdk.stock.get_order_results = lambda acc: _ok([order])
+    placed = _capture_orders(account)
+    # 假 SDK 沒有 modify_quantity，一送出刪單就會失敗
+    with pytest.raises(ValueError, match="同時"):
+        account.update_order("S1", price=1005.0, quantity=50)
+    assert placed == []
+
+
+def test_partly_filled_then_cancelled_order_is_not_active(monkeypatch: Any) -> None:
+    _, account = _load(monkeypatch)
+    order = _order_result(status=40, after_qty=300, filled_qty=100)
+    assert account._create_finlab_order(order).status == OrderStatus.CANCEL
 
 
 @pytest.mark.parametrize(

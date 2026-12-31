@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -75,7 +76,10 @@ class SchwabAccount(Account):
             logger.error(f"無法初始化 Schwab 客戶端: {e}")
             raise
 
-        self.account_hash = self.client.get_account_numbers().json()[0]["hashValue"]
+        accounts = self.client.get_account_numbers().json()
+        self.account_hash = accounts[0]["hashValue"]
+        # 下單用 hash，查餘額與持倉的回應只有帳號，要靠這張表對到同一個帳戶
+        self.account_numbers = {a["hashValue"]: a["accountNumber"] for a in accounts}
         self.trades = {}
 
     def create_order(
@@ -147,12 +151,13 @@ class SchwabAccount(Account):
                 if action == Action.BUY:
                     order["price"] = format_price(limitdn)
                 elif action == Action.SELL:
-                    order["price"] = format_price(limitup)
+                    order["price"] = format_price(limitup, round_up=True)
             else:
                 if price is None:
                     raise ValueError("限價單必須提供價格 (price 不能為 None)")
                 order["orderType"] = "LIMIT"
-                order["price"] = format_price(price)
+                # 買進往下、賣出往上取到跳動單位，不比指定的價格差
+                order["price"] = format_price(price, round_up=action == Action.SELL)
 
             trade_response = self.client.place_order(self.account_hash, order)
             if trade_response.status_code == 201:
@@ -237,25 +242,56 @@ class SchwabAccount(Account):
 
         Note:
             取消失敗（例如原單已成交）時保留原單、不重新下單，避免重複下單。
+            停損、GTC、放空等重下後會走樣的委託不改價，只記警告並保留原單。
         """
         try:
             order = self.get_orders()[order_id]
-            action = order.action
-            stock_id = order.stock_id
-            quantity = order.quantity - order.filled_quantity
+            changed = _lost_on_reprice(order.org_order)
+            if changed:
+                logger.warning(
+                    f"訂單 {order_id} 改價會失去原本的條件（{changed}），保留原單不改價"
+                )
+                return
 
             if not self._cancel(order_id):
                 logger.warning(f"訂單 {order_id} 未取消成功，不重新下單")
                 return
-            self.create_order(
-                action=action,
-                stock_id=stock_id,
-                quantity=quantity,
-                price=price,
-            )
+            # 取消途中可能又成交，用取消確認後的成交量算剩餘量
+            quantity = order.quantity - self._confirmed_filled_quantity(order_id)
+            if quantity <= 0:
+                return
+            try:
+                self.create_order(
+                    action=order.action,
+                    stock_id=order.stock_id,
+                    quantity=quantity,
+                    price=price,
+                )
+            except Exception as e:
+                raise RuntimeError(
+                    f"原單已取消，但 {quantity} 股以 {price} 重下失敗，請手動補單：{e}"
+                ) from e
         except Exception as e:
             logger.error(f"更新訂單 {order_id} 時發生錯誤: {e}")
-            raise ValueError(f"無法更新訂單 {order_id}") from e
+            raise ValueError(f"無法更新訂單 {order_id}：{e}") from e
+
+    def _confirmed_filled_quantity(self, order_id: int) -> float:
+        """取消後重查到委託已取消或全部成交（約 10 秒），回傳最終成交量；沒確認就報錯"""
+        for attempt in range(10):
+            if attempt:
+                time.sleep(1)
+            try:
+                response = self.client.get_order(order_id, self.account_hash)
+                trade = response.json() if response.status_code == 200 else {}
+            except Exception as e:
+                logger.warning(f"API: 重查訂單 {order_id} 失敗: {e}")
+                continue
+            filled = trade.get("filledQuantity")
+            if trade.get("status") in ("CANCELED", "FILLED") and filled is not None:
+                return float(filled)
+        raise RuntimeError(
+            "已送出取消，但無法確認最終成交量，未重下，請確認委託狀態後手動補單"
+        )
 
     def cancel_order(self, order_id: int) -> None:
         """取消訂單
@@ -297,16 +333,11 @@ class SchwabAccount(Account):
         Raises:
             ValueError: 查詢失敗（例如限流、5xx）時，不回傳空部位，避免整份目標再買一次
         """
-        position_response = self.client.get_accounts(
-            fields=self.client.Account.Fields.POSITIONS
+        summary = self._account_summary(
+            "持倉", fields=self.client.Account.Fields.POSITIONS
         )
-        if position_response.status_code != 200:
-            raise ValueError(
-                f"API: 獲取持倉失敗: {position_response.status_code}: {position_response.text}"
-            )
-
         # 沒有持股時回應裡沒有 positions
-        position = position_response.json()[0]["securitiesAccount"].get("positions", [])
+        position = summary["securitiesAccount"].get("positions", [])
 
         # TODO: 確認是否需要處理其他類型的資產
         return Position.from_list(
@@ -390,14 +421,19 @@ class SchwabAccount(Account):
             logger.error(f"API: 獲取股票資訊時發生錯誤: {e}")
             return {}
 
-    def _account_summary(self, label: str) -> dict:
-        """查詢帳戶摘要，HTTP 失敗時報錯"""
-        response = self.client.get_accounts()
+    def _account_summary(self, label: str, **kwargs: Any) -> dict:
+        """查詢下單帳戶的摘要；HTTP 失敗，或回應裡沒有下單帳戶時報錯"""
+        response = self.client.get_accounts(**kwargs)
         if response.status_code != 200:
             raise ValueError(
                 f"API: 獲取{label}失敗: {response.status_code}: {response.text}"
             )
-        return response.json()[0]
+        # 回應的順序不保證和 get_account_numbers 相同，用帳號對
+        number = self.account_numbers.get(self.account_hash)
+        for summary in response.json():
+            if number and summary["securitiesAccount"].get("accountNumber") == number:
+                return summary
+        raise ValueError(f"API: 獲取{label}失敗: 回應裡找不到下單用的帳戶")
 
     def get_total_balance(self) -> float:
         """獲取總資產餘額
@@ -526,6 +562,27 @@ def map_action(action: str) -> Action:
     return action_map[action]
 
 
+def _lost_on_reprice(trade: dict[str, Any]) -> str:
+    """改價是取消後用 create_order 重下（單腳股票、NORMAL、DAY、限價）；
+    回傳重下後會改變的欄位，空字串表示可以改價"""
+    legs = trade["orderLegCollection"]
+    asset_type = legs[0]["instrument"].get("assetType", "EQUITY")
+    checks = {
+        "orderType": trade["orderType"] == "LIMIT",
+        "status": trade["status"] != "AWAITING_CONDITION",
+        "duration": trade.get("duration", "DAY") == "DAY",
+        "session": trade.get("session", "NORMAL") == "NORMAL",
+        "orderStrategyType": trade.get("orderStrategyType", "SINGLE") == "SINGLE",
+        "childOrderStrategies": not trade.get("childOrderStrategies"),
+        "specialInstruction": not trade.get("specialInstruction"),
+        "orderLegCollection": len(legs) == 1,
+        "instruction": legs[0]["instruction"] in ("BUY", "SELL"),
+        # ETF 回報成 COLLECTIVE_INVESTMENT，下單一樣用 EQUITY
+        "assetType": asset_type in ("EQUITY", "COLLECTIVE_INVESTMENT"),
+    }
+    return "、".join(name for name, kept in checks.items() if not kept)
+
+
 def trade_to_order(trade: dict[str, Any]) -> Order:
     """將 Schwab 的委託單轉換成 FinLab 格式
 
@@ -579,12 +636,13 @@ def quote_to_stock(json_response: dict[str, Any]) -> Stock:
     )
 
 
-def format_price(price: float | str) -> str:
+def format_price(price: float | str, round_up: bool = False) -> str:
     """
     將價格格式化為字串，根據價格大小限制小數位數。
 
     Args:
         price (float | int | str): 價格
+        round_up (bool): 多餘的小數往上取（賣出限價用），預設往下
 
     Returns:
         str: 格式化後的價格字串
@@ -600,11 +658,8 @@ def format_price(price: float | str) -> str:
     except (ValueError, TypeError, InvalidOperation) as e:
         raise ValueError(f"無法將價格 {price} 轉換為 Decimal 格式") from e
 
-    if price_decimal >= 1:
-        formatted_price = price_decimal.quantize(Decimal("0.01"), rounding="ROUND_DOWN")
-    else:
-        formatted_price = price_decimal.quantize(
-            Decimal("0.0001"), rounding="ROUND_DOWN"
-        )
-
-    return str(formatted_price)
+    # 先去掉浮點誤差（例如 100.12000000000001），已對齊的價格才不會多跳一檔
+    price_decimal = price_decimal.quantize(Decimal("0.00000001"))
+    tick = Decimal("0.01") if price_decimal >= 1 else Decimal("0.0001")
+    rounding = "ROUND_CEILING" if round_up else "ROUND_FLOOR"
+    return str(price_decimal.quantize(tick, rounding=rounding))

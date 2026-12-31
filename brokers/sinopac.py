@@ -633,6 +633,10 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
         price: float | None = None,
         quantity: int | None = None,
     ) -> None:
+        if price is not None and quantity is not None:
+            raise ValueError(
+                "update_order: 永豐不能同時改價又減量，原委託沒有更動；請分兩次呼叫"
+            )
         order = self.get_orders()[order_id]
         trade: SJTrade = self.trades[order_id]
 
@@ -644,20 +648,18 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
                 SJStockOrderLot.IntradayOdd,
                 SJStockOrderLot.Odd,
             ):
-                # Odd-lot quantities are shares; a reduced order keeps its
-                # original quantity and reports the reduction separately.
-                shares = int(
-                    trade.order.quantity
-                    - trade.status.deal_quantity
-                    - (trade.status.cancel_quantity or 0)
-                )
+                # cancel_quantity is cumulative (shares), so earlier reductions
+                # must not be re-placed; read it before the SDK updates the trade.
+                reduced = trade.status.cancel_quantity or 0
                 cancelled = self._cancel(order_id)
                 if _cancel_failed(cancelled):
                     logging.warning(
                         f"update_order: Cannot cancel order {order_id}: {cancelled.status.msg}"
                     )
                     return
-                self._replace_cancelled_odd_lot_order(order, shares, price)
+                shares = self._confirmed_cancel_quantity(order_id, cancelled) - reduced
+                if shares > 0:
+                    self._replace_cancelled_odd_lot_order(order, shares, price)
             else:
                 if price is None and quantity is None:
                     logger.warning(
@@ -674,6 +676,28 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
             logging.warning(
                 f"update_order: Cannot update price of order {order_id}: {ve}"
             )
+
+    def _confirmed_cancel_quantity(self, order_id: str, trade: Any) -> int:
+        """刪單後等委託離開市場且成交＋刪除＝委託量（約 10 秒），回傳累計刪除股數；沒確認就報錯"""
+        trade = trade or self.trades.get(order_id)
+        for attempt in range(10):
+            if attempt:
+                time.sleep(1)
+                try:
+                    self.update_trades()
+                except Exception as e:
+                    logger.warning(f"update_order: 重查委託失敗: {e}")
+                    continue
+                trade = self.trades.get(order_id)
+            if trade is None or trade.status.status not in ("Cancelled", "Filled"):
+                continue
+            cancelled = int(trade.status.cancel_quantity or 0)
+            if cancelled + (trade.status.deal_quantity or 0) == trade.order.quantity:
+                return cancelled
+        raise RuntimeError(
+            f"update_order: 已送出委託 {order_id} 的刪單，但無法確認刪除股數，未重下，"
+            "請確認委託狀態後手動補單"
+        )
 
     def _replace_cancelled_odd_lot_order(
         self, order: Order, shares: int, price: float | None
