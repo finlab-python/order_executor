@@ -794,6 +794,72 @@ def test_failed_reprice_does_not_place_a_new_order(
     assert broker.placed() == []
 
 
+def _arm_reprice(broker: Broker, name: str, outcome: str) -> str:
+    """備好 10 份、先前已成交 4 份的委託（台股零股 500 股、先減量 200、成交 100）。
+    outcome：刪單途中 none 沒有新成交、partial 又成交一部分、filled 全部成交、unconfirmed 查不到最終狀態"""
+    account = broker.account
+    if name == "sinopac":
+        api = account.api
+        api.trade = _odd_lot_trade(quantity=500, deal_quantity=100, cancel_quantity=200)
+        api.fill_on_cancel = {"partial": 50, "filled": 200}.get(outcome, 0)
+        if outcome == "unconfirmed":
+            api.cancel_order = lambda trade: trade
+        return "odd-1"
+    if name == "fubon":
+        record = _order_result(
+            market_type="IntradayOdd", quantity=500, after_qty=300, filled_qty=100
+        )
+        filled = {"partial": 150, "filled": 300}.get(outcome, 100)
+        final = {"status": 50 if outcome == "filled" else 40, "filled_qty": filled, "after_qty": filled}  # fmt: skip
+        stock = account.sdk.stock
+        stock.get_order_results = lambda _: _ok([record])
+        stock.make_modify_quantity_obj = lambda *_: "req"
+
+        def cancel(*_: Any) -> Any:
+            if outcome != "unconfirmed":
+                record.__dict__.update(final)
+            return OK
+
+        stock.modify_quantity = cancel
+        return "S1"
+    filled = {"partial": 0.6, "filled": 1}.get(outcome, 0.4)
+    status = {"filled": "FILLED", "unconfirmed": "PENDING_CANCEL"}.get(outcome, "CANCELED")
+    if name == "schwab":
+        account.client.cancel_status = 200
+        account.client.after_cancel = {"status": status, "filledQuantity": filled * 10}
+        return 1
+    client = account.simple_client.client
+    client.order = {"side": "BUY", "origQty": "1", "executedQty": "0.4", "price": "60000"}
+    client.after_cancel = {"status": status, "executedQty": str(filled)}
+    return "BTCUSDT|7"
+
+
+@pytest.mark.usefixtures("no_sleep")
+@pytest.mark.parametrize("outcome", ["none", "partial", "filled", "unconfirmed"])
+@pytest.mark.parametrize(
+    "name, quantity_of, remaining",
+    [
+        ("sinopac", lambda o: o[1].quantity, {"none": 200, "partial": 150}),
+        ("fubon", lambda o: o["quantity"], {"none": 200, "partial": 150}),
+        ("schwab", lambda o: o["orderLegCollection"][0]["quantity"], {"none": 6, "partial": 4}),
+        ("binance", lambda o: float(o["quantity"]), {"none": 0.6, "partial": 0.4}),
+    ],
+)  # fmt: skip
+def test_reprice_replaces_only_what_the_cancel_removed(
+    monkeypatch: Any, name: str, quantity_of: Any, remaining: dict[str, float], outcome: str
+) -> None:
+    """讀完委託到刪單確認之間又成交，照舊量重掛會超過原委託（order_executor#134）"""
+    broker = BROKERS[name](monkeypatch)
+    if name in TW_BROKERS:
+        _freeze(monkeypatch, broker, (10, 0, 0))
+    order_id = _arm_reprice(broker, name, outcome)
+    unconfirmed = pytest.raises((RuntimeError, ValueError), match="無法確認")
+    with unconfirmed if outcome == "unconfirmed" else contextlib.nullcontext():
+        broker.account.update_order(order_id, price=CLOSE + 1)
+    sent = [quantity_of(o) for o in broker.placed()]
+    assert sent == ([remaining[outcome]] if outcome in remaining else [])
+
+
 @pytest.mark.parametrize("name", [n for n in TW_BROKERS if n in REAL_BROKERS])
 def test_orders_mark_odd_lots_by_lot_type(monkeypatch: Any, name: str) -> None:
     """零股看委託的交易別（盤中、盤後零股），整股與定盤不是零股（order_executor#122）"""

@@ -488,7 +488,8 @@ class _FakeOrderShioaji(_FakeShioaji):
         super().__init__()
         self.cancel_error = cancel_error
         self.place_error = place_error
-        self.trade_fields = trade_fields
+        self.trade = _odd_lot_trade(**trade_fields)
+        self.fill_on_cancel = 0  # 刪單途中又成交的股數
         self.cancelled: list[str] = []
         self.updated: list[tuple[str, float | None, int | None]] = []
 
@@ -496,17 +497,23 @@ class _FakeOrderShioaji(_FakeShioaji):
         pass
 
     def list_trades(self) -> list[types.SimpleNamespace]:
-        return [] if self.cancelled else [_odd_lot_trade(**self.trade_fields)]
+        return [self.trade]
 
     def update_order(
         self, trade: types.SimpleNamespace, price: float | None = None, qty: int | None = None
     ) -> None:
         self.updated.append((trade.status.id, price, qty))
 
-    def cancel_order(self, trade: types.SimpleNamespace) -> None:
+    def cancel_order(self, trade: types.SimpleNamespace) -> types.SimpleNamespace:
+        """Like the real SDK: updates the trade in place; cancel_quantity is cumulative."""
         if self.cancel_error is not None:
             raise self.cancel_error
         self.cancelled.append(trade.status.id)
+        status = trade.status
+        status.deal_quantity += self.fill_on_cancel
+        status.cancel_quantity = trade.order.quantity - status.deal_quantity
+        status.status = "Cancelled" if status.cancel_quantity else "Filled"
+        return trade
 
     def place_order(
         self, contract: object, order: object
@@ -548,6 +555,17 @@ def test_sinopac_update_odd_lot_order_cancels_and_replaces_remaining_shares(
     assert type(order.quantity) is int
     assert order.quantity == remaining_shares
     assert order.price == 585.0
+
+
+def test_sinopac_update_order_rejects_price_with_quantity_before_cancelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sinopac_module = _import_sinopac_module_with_fake_sdk(monkeypatch)
+    api = _FakeOrderShioaji()
+    account = _make_odd_lot_account(sinopac_module, api)
+    with pytest.raises(ValueError, match="同時"):
+        account.update_order(_ODD_LOT_ORDER_ID, price=585.0, quantity=50)
+    assert (api.cancelled, api.updated, api.placed_orders) == ([], [], [])
 
 
 def test_sinopac_update_odd_lot_order_reduces_quantity_in_place(

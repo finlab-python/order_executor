@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import math
 import os
 import sys
@@ -25,6 +26,8 @@ from ..core.account import (
 )
 from ..core.position import Position
 from ..core.realtime_normalizers import to_optional_float
+
+logger = logging.getLogger(__name__)
 
 
 def round_step_size(
@@ -183,6 +186,8 @@ class BinanceSimpleClient:
                 "tickSize"
             ]
         )
+        # 先去掉浮點誤差（例如 59400.00000000001），已對齊的價格才不會多跳一檔
+        price = round(Decimal(str(price)) / ticksize, 6) * ticksize
         return round_step_size(price, ticksize, round_up=round_up)
 
     def round_quantity(
@@ -267,8 +272,9 @@ class BinanceSimpleClient:
         )
 
         if price is not None:
+            # 買進往下、賣出往上取到跳動單位，不比指定的價格差
             price = self.round_price(
-                symbol, price, round_up=False, market_type=market_type
+                symbol, price, round_up=side == SIDE_SELL, market_type=market_type
             )
 
         if stop_price is not None:
@@ -398,7 +404,8 @@ class BinanceAccount(Account):
             print("client order not success")
             return ""
 
-        return stock_id + "|" + str(order["orderId"])
+        # 和 get_orders 的鍵相同，可以直接交給 update_order、cancel_order
+        return args["symbol"] + "|" + str(order["orderId"])
 
     def update_order(
         self,
@@ -406,32 +413,88 @@ class BinanceAccount(Account):
         price: float | Decimal | None = None,
         quantity: float | None = None,
     ) -> None:
+        """改價或改量：取消後用剩餘量重下。quantity 是新的待成交量。
 
-        stock_id, order_id = order_id.split("|")
+        停損、OCO 等重下後會走樣的委託，或剩餘量低於幣安下限時，只記警告並保留原單。
+        """
+        if quantity is not None and not Decimal(str(quantity)) > 0:
+            raise ValueError(
+                f"update_order: quantity 必須大於 0，得到 {quantity}；要取消請用 cancel_order"
+            )
+        symbol, broker_id = order_id.split("|")
+        api = self.simple_client.client
+        order = api.get_order(symbol=symbol, orderId=broker_id)
 
-        if isinstance(price, int):
-            price = Decimal(price)
+        # 重下的一定是單獨的 GTC 限價單，保留不了的條件就不動原單
+        if (
+            order.get("type", ORDER_TYPE_LIMIT) != ORDER_TYPE_LIMIT
+            or order.get("timeInForce", "GTC") != "GTC"
+            or order.get("orderListId", -1) != -1
+        ):
+            logger.warning(
+                f"update_order: {order_id} 不是單獨的 GTC 限價單（{order.get('type')}），"
+                "改價會失去原本的條件，保留原單"
+            )
+            return
 
-        order = self.simple_client.client.get_order(symbol=stock_id, orderId=order_id)
-
-        # quantity 是新的待成交量；沒給就用原單剩餘量（幣安回傳的數量是字串）。
-        # 帶上原單方向（賣單為負），先算好再取消
-        quantity = (
+        executed = Decimal(order["executedQty"])
+        # 沒給 quantity 就用原單剩餘量（幣安回傳的數量是字串）
+        wanted = (
             Decimal(str(quantity))
-            if quantity
-            else Decimal(order["origQty"]) - Decimal(order["executedQty"])
+            if quantity is not None
+            else Decimal(order["origQty"]) - executed
         )
-        if order["side"] == SIDE_SELL:
-            quantity = -quantity
-
         # 只改量時沿用原單限價，不重下成市價單
-        if price is None:
-            price = Decimal(order["price"])
-
-        self.simple_client.client.cancel_order(symbol=stock_id, orderId=order_id)
-        self.simple_client.create_order(
-            symbol=stock_id, quantity=quantity, price=price, market_type="SPOT"
+        price = self.simple_client.round_price(
+            symbol,
+            Decimal(order["price"]) if price is None else price,
+            round_up=order["side"] == SIDE_SELL,
         )
+        lots = self.simple_client.round_quantity(symbol, wanted)
+        if not lots or not self.simple_client.pass_min_notional(
+            symbol, lots, "SPOT", price
+        ):
+            logger.warning(
+                f"update_order: {order_id} 的 {wanted} 低於幣安最小委託量或金額，"
+                "取消後無法重下，保留原單"
+            )
+            return
+
+        final = self._cancel_and_confirm(symbol, broker_id)
+        if final["status"] == "FILLED":
+            return
+        # 取消途中又成交的量算在新數量裡，不重下
+        wanted -= Decimal(final["executedQty"]) - executed
+        if wanted <= 0:
+            return
+        placed = self.simple_client.create_order(
+            symbol=symbol,
+            quantity=-wanted if order["side"] == SIDE_SELL else wanted,
+            price=price,
+            market_type="SPOT",
+        )
+        if not placed or "orderId" not in placed:
+            raise RuntimeError(
+                f"update_order: 委託 {order_id} 已取消，但 {wanted} 以 {price} 重下失敗，請先確認委託與成交，再手動補單"
+            )
+
+    def _cancel_and_confirm(self, symbol: str, broker_id: str) -> dict[str, Any]:
+        """取消委託，回傳已取消或全部成交的最終委託；沒取消或無法確認時報錯，避免重複下單"""
+        api = self.simple_client.client
+        try:
+            final = api.cancel_order(symbol=symbol, orderId=broker_id)
+            error, done = None, ("CANCELED", "FILLED")
+        except Exception as e:
+            # 取消前已全部成交時幣安也會拒絕取消，重查確認
+            final, error, done = None, e, ("FILLED",)
+        if not final or "executedQty" not in final or "status" not in final:
+            final = api.get_order(symbol=symbol, orderId=broker_id)
+        if final.get("status") not in done or "executedQty" not in final:
+            raise RuntimeError(
+                f"update_order: 無法確認委託 {symbol}|{broker_id} 已取消，未重下，"
+                f"請確認委託狀態（{error or final.get('status')}）"
+            ) from error
+        return final
 
     def cancel_order(self, order_id: str) -> None:
         stock_id, order_id = order_id.split("|")
@@ -548,8 +611,8 @@ class BinanceAccount(Account):
 
         position = self.get_position()
         for p in position.position:
-            if p.stock_id == self.base_currency:
-                return p.quantity
+            if p["stock_id"] == self.base_currency:
+                return float(p["quantity"])
         return 0
 
     def get_settlement(self) -> int:

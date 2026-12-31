@@ -27,6 +27,7 @@ class _FakeClient:
         self.order: dict[str, str] = {}
         self.open_orders: list[dict[str, Any]] = []
         self.canceled: list[str] = []
+        self.after_cancel: dict[str, str] = {}
 
     def get_exchange_info(self) -> dict[str, Any]:
         return {"symbols": [{"symbol": "BTCUSDT", "filters": FILTERS}]}
@@ -50,8 +51,11 @@ class _FakeClient:
                  "lowPrice": "59000", "lastPrice": "60500", "bidPrice": "60499",
                  "askPrice": "60501", "bidQty": "1", "askQty": "1"}]
 
-    def cancel_order(self, symbol: str, orderId: str) -> None:
+    def cancel_order(self, symbol: str, orderId: str) -> dict[str, str]:
+        assert symbol == "BTCUSDT"
         self.canceled.append(orderId)
+        self.order = {**self.order, "status": "CANCELED", **self.after_cancel}
+        return self.order
 
     def create_order(self, **params: Any) -> dict[str, Any]:
         self.created.append(params)
@@ -200,3 +204,91 @@ def test_best_price_limit_rejected_before_cancelling(monkeypatch: Any, call: Any
     with pytest.raises(ValueError, match="best_price_limit"):
         call(executor)
     assert (client.canceled, client.created) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"type": "STOP_LOSS_LIMIT", "stopPrice": "50000"},
+        {"type": "LIMIT_MAKER"},
+        {"timeInForce": "FOK"},
+        {"orderListId": 3},
+        {"executedQty": "0.99999"},  # 剩餘量低於最小委託量，取消後補不回來
+    ],
+)
+def test_reprice_keeps_orders_it_cannot_replace(
+    monkeypatch: Any, caplog: Any, fields: dict[str, Any]
+) -> None:
+    from finlab_online.core.executor import OrderExecutor
+    from finlab_online.core.position import Position
+
+    account = _account(monkeypatch)
+    client = account.simple_client.client
+    client.order = {"symbol": "BTCUSDT", "orderId": "1", "side": "SELL", "price": "49000",
+                    "origQty": "1", "executedQty": "0", "status": "NEW", "time": 0,
+                    "type": "LIMIT", "timeInForce": "GTC", "orderListId": -1, **fields}  # fmt: skip
+    client.open_orders = [client.order]
+    OrderExecutor(Position({}), account).update_order_price()
+    assert (client.canceled, client.created) == ([], [])
+    assert "保留原單" in caplog.text
+    assert list(account.get_orders()) == ["BTCUSDT|1"]
+
+
+@pytest.mark.parametrize("quantity", [0, -0.1])
+def test_update_order_rejects_non_positive_quantity(monkeypatch: Any, quantity: float) -> None:
+    account = _account(monkeypatch)
+    client = account.simple_client.client
+    client.order = {"side": "BUY", "price": "60000", "origQty": "1", "executedQty": "0.4"}
+    with pytest.raises(ValueError):
+        account.update_order("BTCUSDT|7", price=61000, quantity=quantity)
+    assert (client.canceled, client.created) == ([], [])
+
+
+def test_created_order_id_can_be_cancelled(monkeypatch: Any) -> None:
+    account = _account(monkeypatch)
+    order_id = account.create_order(Action.BUY, "BTC", 0.01, price=60000)
+    assert order_id == "BTCUSDT|9"
+    account.cancel_order(order_id)
+    assert account.simple_client.client.canceled == ["9"]
+
+
+def test_get_cash_reads_base_currency(monkeypatch: Any) -> None:
+    account = _account(monkeypatch)
+    account.simple_client.client.balances = [{"asset": "USDT", "free": "100", "locked": "0"}]
+    assert account.get_cash() == 100
+
+
+@pytest.mark.parametrize(
+    "action, price, sent",
+    [
+        (Action.SELL, 60000.009, "60000.01000000"),
+        (Action.BUY, 60000.009, "60000.00000000"),
+        (Action.SELL, 59400.00000000001, "59400.00000000"),
+    ],
+)
+def test_limit_price_never_rounds_past_the_limit(
+    monkeypatch: Any, action: Action, price: float, sent: str
+) -> None:
+    account = _account(monkeypatch)
+    account.create_order(action, "BTC", 0.01, price=price)
+    assert account.simple_client.client.created[0]["price"] == sent
+
+
+@pytest.mark.parametrize("status", ["FILLED", "NEW"])
+def test_reprice_when_cancel_is_rejected(monkeypatch: Any, status: str) -> None:
+    """取消前已全部成交，幣安會拒絕取消；還有效的委託則要報錯，兩者都不重下"""
+    account = _account(monkeypatch)
+    client = account.simple_client.client
+    client.order = {"side": "BUY", "price": "60000", "origQty": "1", "executedQty": "0"}
+
+    def reject(symbol: str, orderId: str) -> None:
+        client.order = {**client.order, "status": status}
+        raise RuntimeError("Unknown order sent.")
+
+    client.cancel_order = reject
+    if status == "FILLED":
+        account.update_order("BTCUSDT|7", price=61000)
+    else:
+        with pytest.raises(RuntimeError, match="無法確認"):
+            account.update_order("BTCUSDT|7", price=61000)
+    assert client.created == []
