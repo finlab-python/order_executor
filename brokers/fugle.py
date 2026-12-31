@@ -115,11 +115,16 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
             try:
                 order_id = self.get_org_order_id(order)
                 global trades, callbacks
-                trades[self.user_account][order_id] = create_finlab_order(order)
-                if self.user_account + order_id in callbacks:
-                    callback_func = callbacks[self.user_account + order_id]
-                    del callbacks[self.user_account + order_id]
-                    callback_func(trades[self.user_account][order_id])
+                finlab_order = create_finlab_order(order)
+                trades[self.user_account][order_id] = finlab_order
+                # 中間回報不算結果，回呼留到取消、全部成交或券商回錯誤碼才取出，只執行一次
+                if finlab_order.status in (
+                    OrderStatus.CANCEL,
+                    OrderStatus.FILLED,
+                ) or str(order.get("err_code", "")).strip("0"):
+                    callback_func = callbacks.pop(self.user_account + order_id, None)
+                    if callback_func is not None:
+                        callback_func(finlab_order)
             except Exception as e:
                 import traceback
 
@@ -486,9 +491,6 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                     # 零股要用股數算：cel_qty 以張計，100 股會被 int() 算成 0
                     user_cancel_shares = float(fugle_order["cel_qty_share"])
 
-                    if not self._cancel(order_id):
-                        return
-
                     def callback(order: Order) -> bool:
                         if order.status == OrderStatus.CANCEL:
                             # 委託回報（ACK）沒有股數欄位，重查委託明細
@@ -497,6 +499,12 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                                 orders[order_id].org_order["cel_qty_share"]
                             )
                             quantity = int(all_canceled_shares - user_cancel_shares)
+                            if quantity <= 0:
+                                logging.error(
+                                    f"update_order: 零股委託 {order_id}（{stock_id}）改價時，"
+                                    "委託明細查不到新取消的股數，沒有重下，請確認委託狀態"
+                                )
+                                return False
                             new_order_id = self.create_order(
                                 action=action,
                                 stock_id=stock_id,
@@ -513,7 +521,19 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                             return True
                         return False
 
-                    callbacks[self.user_account + order_id] = callback
+                    # 刪單回報可能在 _cancel 返回前就到，先掛回呼；刪單沒被接受就還原
+                    key = self.user_account + order_id
+                    previous = callbacks.get(key)
+                    callbacks[key] = callback
+                    accepted = False
+                    try:
+                        accepted = self._cancel(order_id)
+                    finally:
+                        if not accepted and callbacks.get(key) is callback:
+                            if previous is None:
+                                callbacks.pop(key, None)
+                            else:
+                                callbacks[key] = previous
                 else:
                     self.sdk.modify_price(
                         trades[self.user_account][order_id].org_order, price
@@ -524,6 +544,8 @@ class FugleAccount(TWStockAccount, RealtimeProvider):
                 )
 
     def cancel_order(self, order_id: str) -> None:
+        # 使用者要刪單，先前改價還在等的重下就作廢
+        callbacks.pop(self.user_account + order_id, None)
         if not self._cancel(order_id):
             # 舊單可能仍有效，報錯讓 executor 不補下一張
             raise RuntimeError(
