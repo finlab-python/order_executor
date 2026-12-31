@@ -1354,64 +1354,60 @@ class FubonAccount(TWStockAccount, RealtimeProvider):
             self._reprice_odd_lot(order, price)
             return
 
-        try:
-            # 更新價格：整股模式使用 make_modify_price_obj 及 modify_price
-            if price:
-                try:
-                    # 使用 make_modify_price_obj 建立修改價格物件
-                    modify_price_obj = self.sdk.stock.make_modify_price_obj(
-                        order_record, str(price)
+        # 更新價格：整股模式使用 make_modify_price_obj 及 modify_price
+        if price:
+            try:
+                # 使用 make_modify_price_obj 建立修改價格物件
+                modify_price_obj = self.sdk.stock.make_modify_price_obj(
+                    order_record, str(price)
+                )
+                # 呼叫 modify_price 方法
+                result = self.sdk.stock.modify_price(
+                    self.target_account, modify_price_obj
+                )
+                if not result or not result.is_success:
+                    logging.warning(
+                        f"update_order: 無法更新委託單 {order_id} 的價格: {result.message if result else '未知錯誤'}"
                     )
-                    # 呼叫 modify_price 方法
-                    result = self.sdk.stock.modify_price(
-                        self.target_account, modify_price_obj
+                else:
+                    logging.info(f"已成功更新委託單 {order_id} 的價格為 {price}")
+            except Exception as e:
+                logging.warning(f"update_order: 修改價格時發生錯誤: {e}")
+
+        # 更新數量
+        if quantity:
+            try:
+                # 根據市場類型確定數量單位
+                market_type = getattr(order_record, "market_type", None)
+                is_odd_lot = market_type in _ODD_MARKET_TYPES
+                filled_qty = float(getattr(order_record, "filled_qty", 0))
+
+                # 計算新的委託數量 - 注意文檔中說明「修改後數量包含此委託單已成交部份」
+                if is_odd_lot:
+                    # 零股利用原本的單位
+                    new_qty = int(quantity) + int(filled_qty)
+                else:
+                    # 整股需要乘以股票張數
+                    new_qty = int(quantity * STOCK_LOT_SIZE) + int(filled_qty)
+
+                # 使用 make_modify_quantity_obj 建立修改數量物件
+                modify_qty_obj = self.sdk.stock.make_modify_quantity_obj(
+                    order_record, new_qty
+                )
+                # 呼叫 modify_quantity 方法
+                result = self.sdk.stock.modify_quantity(
+                    self.target_account, modify_qty_obj
+                )
+                if not result or not result.is_success:
+                    logging.warning(
+                        f"update_order: 無法更新委託單 {order_id} 的數量: {result.message if result else '未知錯誤'}"
                     )
-                    if not result or not result.is_success:
-                        logging.warning(
-                            f"update_order: 無法更新委託單 {order_id} 的價格: {result.message if result else '未知錯誤'}"
-                        )
-                    else:
-                        logging.info(f"已成功更新委託單 {order_id} 的價格為 {price}")
-                except Exception as e:
-                    logging.warning(f"update_order: 修改價格時發生錯誤: {e}")
-
-            # 更新數量
-            if quantity:
-                try:
-                    # 根據市場類型確定數量單位
-                    market_type = getattr(order_record, "market_type", None)
-                    is_odd_lot = market_type in _ODD_MARKET_TYPES
-                    filled_qty = float(getattr(order_record, "filled_qty", 0))
-
-                    # 計算新的委託數量 - 注意文檔中說明「修改後數量包含此委託單已成交部份」
-                    if is_odd_lot:
-                        # 零股利用原本的單位
-                        new_qty = int(quantity) + int(filled_qty)
-                    else:
-                        # 整股需要乘以股票張數
-                        new_qty = int(quantity * STOCK_LOT_SIZE) + int(filled_qty)
-
-                    # 使用 make_modify_quantity_obj 建立修改數量物件
-                    modify_qty_obj = self.sdk.stock.make_modify_quantity_obj(
-                        order_record, new_qty
+                else:
+                    logging.info(
+                        f"已成功更新委託單 {order_id} 的數量為 {quantity} (總數量為 {new_qty})"
                     )
-                    # 呼叫 modify_quantity 方法
-                    result = self.sdk.stock.modify_quantity(
-                        self.target_account, modify_qty_obj
-                    )
-                    if not result or not result.is_success:
-                        logging.warning(
-                            f"update_order: 無法更新委託單 {order_id} 的數量: {result.message if result else '未知錯誤'}"
-                        )
-                    else:
-                        logging.info(
-                            f"已成功更新委託單 {order_id} 的數量為 {quantity} (總數量為 {new_qty})"
-                        )
-                except Exception as e:
-                    logging.warning(f"update_order: 修改數量時發生錯誤: {e}")
-
-        except Exception as e:
-            logging.warning(f"update_order: 更新委託單 {order_id} 時發生錯誤: {e}")
+            except Exception as e:
+                logging.warning(f"update_order: 修改數量時發生錯誤: {e}")
 
     def _reprice_odd_lot(self, order: Order, price: float) -> None:
         """零股不能改價：刪單確認後，把實際刪掉的股數用新價格重下；刪單被拒就保留原單"""

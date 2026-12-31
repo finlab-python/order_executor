@@ -661,16 +661,14 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
                 if shares > 0:
                     self._replace_cancelled_odd_lot_order(order, shares, price)
             else:
-                if price is None and quantity is None:
+                if price is not None:
+                    self.api.update_order(trade, price=float(price))
+                elif quantity is not None:
+                    self.api.update_order(trade, qty=int(quantity))
+                else:
                     logger.warning(
                         f"update_order: No price or quantity provided for order {order_id}, skipping update."
                     )
-                    return
-
-                if price is not None and quantity is None:
-                    self.api.update_order(trade, price=float(price))
-                elif price is None and quantity is not None:
-                    self.api.update_order(trade, qty=int(quantity))
 
         except ValueError as ve:
             logging.warning(

@@ -7,7 +7,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from schwab.auth import client_from_token_file
@@ -17,6 +16,7 @@ from ..core.account import Account, Order, Stock
 from ..core.enums import Action, OrderCondition, OrderStatus
 from ..core.position import Position
 from ..core.realtime_normalizers import to_optional_float
+from ..core.utils import _round_to_us_tick
 
 logger = logging.getLogger(__name__)
 
@@ -648,18 +648,16 @@ def format_price(price: float | str, round_up: bool = False) -> str:
         str: 格式化後的價格字串
 
     Raises:
-        ValueError: 當價格無法轉換為 Decimal 時
+        ValueError: 當價格無法轉換為數字時
 
     Note:
         Schwab 的規定：價格大於 1 美元時，小數點後最多只能有 2 位；價格小於 1 美元時，小數點後最多只能有 4 位。
     """
     try:
-        price_decimal = Decimal(str(price))
-    except (ValueError, TypeError, InvalidOperation) as e:
-        raise ValueError(f"無法將價格 {price} 轉換為 Decimal 格式") from e
+        value = float(price)
+    except (ValueError, TypeError) as e:
+        raise ValueError(f"無法將價格 {price} 轉換為數字") from e
 
-    # 先去掉浮點誤差（例如 100.12000000000001），已對齊的價格才不會多跳一檔
-    price_decimal = price_decimal.quantize(Decimal("0.00000001"))
-    tick = Decimal("0.01") if price_decimal >= 1 else Decimal("0.0001")
-    rounding = "ROUND_CEILING" if round_up else "ROUND_FLOOR"
-    return str(price_decimal.quantize(tick, rounding=rounding))
+    # 跳動單位與浮點誤差的處理和 executor 共用
+    rounded = _round_to_us_tick(value, "ceil" if round_up else "floor")
+    return f"{rounded:.{2 if rounded >= 1 else 4}f}"
