@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+from finlab.markets.tw_tax import tax_ratios
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -89,14 +90,16 @@ def current_shares(account: Any) -> dict[str, float]:
 
 
 def estimate_tw_charges(fills: pd.DataFrame, fee_ratio: float) -> pd.DataFrame:
-    """依手續費率與法定證交稅率（ETF 0.1%、股票 0.3%）估算台股費稅。"""
+    """依手續費率估算台股手續費，證交稅按賣出標的與成交日計算。"""
     gross = fills["quantity"] * fills["price"]
-    tax_rate = fills["stock_id"].str.startswith("00").map({True: 0.001, False: 0.003})
     sell = fills["action"] == "sell"
-    return fills.assign(
-        fee=np.floor(gross * fee_ratio),
-        tax=np.floor((gross * tax_rate).where(sell, 0.0)),
-    )
+    tax = np.zeros(len(fills))
+    if sell.any():
+        columns, symbols = pd.factorize(fills.loc[sell, "stock_id"])
+        rates = tax_ratios(symbols)
+        rows = rates.index.get_indexer(fills.loc[sell, "time"], method="ffill")
+        tax[sell] = np.floor(gross[sell] * rates.to_numpy()[rows, columns])
+    return fills.assign(fee=np.floor(gross * fee_ratio), tax=tax)
 
 
 def _per_share(total: float, shares: float, last_price: float) -> float:
