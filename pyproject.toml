@@ -11,9 +11,8 @@ requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "FinLab", email = "finlab.company@finlab.tw" }]
-# Runs on top of finlab (data, markets, positions); 2.3.17 is the first finlab
-# whose finlab.online / finlab.portfolio compatibility paths load this layout.
-dependencies = ["finlab>=2.3.17"]
+# finlab 2.3.33 introduced the Taiwan tax schedule used for broker history.
+dependencies = ["finlab>=2.3.33"]
 
 [project.urls]
 Source = "https://github.com/finlab-python/order_executor"
