@@ -804,7 +804,8 @@ class SinopacAccount(TWStockAccount, RealtimeProvider):
             return self.get_settlement() + self.get_cash()
 
         market_value = ac_pos.last_price * ac_pos.quantity
-        long_value = market_value * (1 - 1.425 / 1000) * (1 - 3 / 1000)
+        rates = ac_pos.code.map(self._sell_tax_rates(ac_pos.code))
+        long_value = market_value * (1 - 1.425 / 1000) * (1 - rates)
         # A short position is worth its collateral and margin minus the cost
         # of buying the shares back.
         short_value = (

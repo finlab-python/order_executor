@@ -636,11 +636,15 @@ def test_sinopac_update_odd_lot_order_keeps_original_when_cancel_fails(
 @pytest.mark.parametrize(
     "last_price, short_value", [(500.0, 449_287.5), (600.0, 349_145.0)]
 )
+@pytest.mark.parametrize(
+    "code, long_value", [("2330", 99_557.9275), ("0050", 99_757.6425), ("00679B", 99_857.5)]
+)
 def test_sinopac_total_balance_values_short_position_at_buyback_cost(
-    monkeypatch: pytest.MonkeyPatch, last_price: float, short_value: float
+    monkeypatch: pytest.MonkeyPatch, last_price: float, short_value: float,
+    code: str, long_value: float,
 ) -> None:
     sinopac_module = _import_sinopac_module_with_fake_sdk(monkeypatch)
-    long = {"direction": "Buy", "quantity": 1000, "last_price": 100.0,
+    long = {"code": code, "direction": "Buy", "quantity": 1000, "last_price": 100.0,
             "collateral": 0, "short_sale_margin": 0,
             "margin_purchase_amount": 0, "interest": 0}
     # Sold short 1000 shares at 500: 500,000 collateral, 450,000 margin.
@@ -657,7 +661,7 @@ def test_sinopac_total_balance_values_short_position_at_buyback_cost(
     account = _make_account(sinopac_module, api)
 
     assert account.get_total_balance() == pytest.approx(
-        1_000_000 + 99_557.9275 + short_value
+        1_000_000 + long_value + short_value, abs=1e-6
     )
 
 

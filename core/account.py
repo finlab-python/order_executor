@@ -4,7 +4,7 @@ import datetime
 import importlib.util
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from enum import Enum as _Enum
@@ -14,6 +14,7 @@ import pandas as pd
 from finlab.config import get_default_market
 from finlab.market import Market
 from finlab.markets.tw import TWMarket
+from finlab.markets.tw_tax import tax_ratios
 from .enums import *
 from .position import Position
 from .realtime_normalizers import to_optional_float
@@ -430,6 +431,13 @@ class TWStockAccount(Account):
     @abstractmethod
     def session_params(self) -> dict[TWSession, Any]:
         """宣告各委託時段對應的 SDK 參數"""
+
+    @staticmethod
+    def _sell_tax_rates(codes: Iterable[str]) -> dict[str, float]:
+        """估算持倉淨值時，按台北當日賣出各標的的證交稅率計算。"""
+        today = datetime.datetime.now(TWMarket.tzinfo()).date()
+        rates = tax_ratios(pd.Index(codes).unique())
+        return rates.asof(pd.Timestamp(today)).to_dict()
 
     def _close_price(self, stock_id: str) -> float | None:
         """今日收盤價，查不到回傳 None"""

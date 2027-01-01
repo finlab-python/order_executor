@@ -250,11 +250,12 @@ class PocketAccount(TWStockAccount):
         if not positions:
             return self.get_settlement() + self.get_cash()
 
+        rates = self._sell_tax_rates(p.code for p in positions if p.direction == "Buy")
         # A short position is worth its collateral and margin minus the cost
         # of buying the shares back.
         position_value = sum(
             (
-                p.last_price * p.quantity * (1 - 0.001425) * (1 - 0.003)
+                p.last_price * p.quantity * (1 - 0.001425) * (1 - rates[p.code])
                 if p.direction == "Buy"
                 else p.collateral
                 + p.short_sale_margin
