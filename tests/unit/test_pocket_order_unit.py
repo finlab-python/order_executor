@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import importlib
 import sys
 import types
@@ -88,7 +89,7 @@ def test_pocket_total_balance_values_short_position_at_buyback_cost(
     monkeypatch: pytest.MonkeyPatch, last_price: float, short_value: float
 ) -> None:
     account = _make_account(monkeypatch)
-    long = {"direction": "Buy", "quantity": 1000, "last_price": 100.0,
+    long = {"code": "2330", "direction": "Buy", "quantity": 1000, "last_price": 100.0,
             "collateral": 0, "short_sale_margin": 0,
             "margin_purchase_amount": 0, "interest": 0}
     # Sold short 1000 shares at 500: 500,000 collateral, 450,000 margin.
@@ -102,6 +103,43 @@ def test_pocket_total_balance_values_short_position_at_buyback_cost(
 
     assert account.get_total_balance() == pytest.approx(
         1_000_000 + 99_557.9275 + short_value
+    )
+
+
+@pytest.mark.parametrize(
+    "utc_hour, active_bond_value", [(15, 99_757.6425), (16, 99_857.5)]
+)
+def test_pocket_balance_uses_taipei_sale_date_for_mixed_positions(
+    monkeypatch: pytest.MonkeyPatch, utc_hour: int, active_bond_value: float
+) -> None:
+    account = _make_account(monkeypatch)
+    patch_utc_host_clock(
+        monkeypatch, sys.modules[account.__module__], (utc_hour, 0, 0), (2026, 12, 31)
+    )
+    lot = dict(quantity=1000, last_price=100.0)
+    account.api.list_positions = lambda account: [
+        types.SimpleNamespace(
+            code=code, direction="Buy", margin_purchase_amount=loan, interest=interest, **lot
+        )
+        for code, loan, interest in (
+            ("2330", 0, 0), ("0050", 0, 0), ("0050", 60_000, 12),
+            ("00679B", 0, 0), ("00980D", 0, 0),
+        )
+    ] + [
+        types.SimpleNamespace(
+            code="2317", direction="Sell", collateral=100_000, short_sale_margin=90_000,
+            margin_purchase_amount=0, interest=5, **lot
+        )
+    ]
+    account.api.account_balance = lambda: types.SimpleNamespace(acc_balance=20_000)
+    account.api.settlements = lambda account: [
+        types.SimpleNamespace(date=datetime.date(2099, 1, 1), amount=-3_000)
+    ]
+
+    longs = 99_557.9275 + 2 * 99_757.6425 + 99_857.5 + active_bond_value - 60_000 - 12
+    short = 89_857.5 - 5
+    assert account.get_total_balance() == pytest.approx(
+        longs + short + 20_000 - 3_000, abs=1e-6
     )
 
 
